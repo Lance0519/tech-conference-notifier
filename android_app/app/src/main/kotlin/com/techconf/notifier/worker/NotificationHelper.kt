@@ -60,9 +60,15 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // 2. Action Intent: Direct "Open Website" in Browser
+        // 2. Action Intent: Direct "Open Website" in Browser (strictly http/https with host)
+        val parsedUri = runCatching { Uri.parse(conference.url.trim()) }.getOrNull()
+        val safeUri = if (parsedUri?.scheme?.lowercase() in listOf("http", "https") && !parsedUri?.host.isNullOrBlank()) {
+            parsedUri!!
+        } else {
+            Uri.parse("https://gdg.community.dev")
+        }
         val webIntent = Intent(Intent.ACTION_VIEW).apply {
-            data = Uri.parse(if (conference.url.isNotBlank()) conference.url else "https://google.com")
+            data = safeUri
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         val webPendingIntent = PendingIntent.getActivity(

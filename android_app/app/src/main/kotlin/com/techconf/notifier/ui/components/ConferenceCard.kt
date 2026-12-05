@@ -570,17 +570,27 @@ fun ConferenceDetailDialog(
 }
 
 fun openUrlInBrowser(context: Context, url: String) {
-    if (url.isBlank()) {
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) {
         Toast.makeText(context, "No URL provided for this conference.", Toast.LENGTH_SHORT).show()
         return
     }
     try {
-        val targetUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            "https://$url"
-        } else {
-            url
+        val parsed = Uri.parse(trimmed)
+        val scheme = parsed.scheme?.lowercase()
+        val targetUri = when {
+            scheme in listOf("http", "https") && !parsed.host.isNullOrBlank() -> parsed
+            scheme == null && !trimmed.contains(":") -> {
+                val withHttps = Uri.parse("https://$trimmed")
+                if (withHttps.host.isNullOrBlank()) null else withHttps
+            }
+            else -> null
         }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+        if (targetUri == null) {
+            Toast.makeText(context, "Invalid or unsupported URL scheme.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, targetUri).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         context.startActivity(intent)

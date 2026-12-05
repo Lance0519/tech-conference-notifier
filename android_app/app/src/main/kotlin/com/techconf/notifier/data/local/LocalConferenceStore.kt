@@ -5,8 +5,8 @@ import android.content.SharedPreferences
 import com.techconf.notifier.data.model.AlertSettings
 import com.techconf.notifier.data.model.Conference
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
+import java.net.URI
 
 class LocalConferenceStore(private val context: Context) {
 
@@ -27,6 +27,8 @@ class LocalConferenceStore(private val context: Context) {
         private const val KEY_BOOKMARKS_JSON = "bookmarks_json"
         private const val CACHE_FILE_NAME = "conferences_cache.json"
 
+        private val cacheLock = Any()
+
         @Volatile
         private var instance: LocalConferenceStore? = null
 
@@ -44,7 +46,18 @@ class LocalConferenceStore(private val context: Context) {
 
     fun setBaseUrl(url: String) {
         val cleanUrl = url.trim().removeSuffix("/")
-        prefs.edit().putString(KEY_BASE_URL, cleanUrl).apply()
+        val normalized = if (cleanUrl.isEmpty() || cleanUrl.equals(DEFAULT_BASE_URL, ignoreCase = true)) {
+            DEFAULT_BASE_URL
+        } else {
+            val parsed = runCatching { URI(cleanUrl) }.getOrNull()
+            val scheme = parsed?.scheme?.lowercase()
+            if (scheme in listOf("https", "http") && !parsed?.host.isNullOrBlank()) {
+                cleanUrl
+            } else {
+                DEFAULT_BASE_URL
+            }
+        }
+        prefs.edit().putString(KEY_BASE_URL, normalized).apply()
     }
 
     // Alert Settings
@@ -55,7 +68,7 @@ class LocalConferenceStore(private val context: Context) {
             remind1d = prefs.getBoolean(KEY_REMIND_1D, true),
             remind0d = prefs.getBoolean(KEY_REMIND_0D, true),
             cfpAlerts = prefs.getBoolean(KEY_CFP_ALERTS, true),
-            localPhOnly = prefs.getBoolean(KEY_LOCAL_PH_ONLY, false),
+            localPhOnly = prefs.getBoolean(KEY_LOCAL_PH_ONLY, true),
             syncIntervalHours = prefs.getInt(KEY_SYNC_INTERVAL, 12)
         )
     }
@@ -80,8 +93,7 @@ class LocalConferenceStore(private val context: Context) {
             val list = mutableListOf<Conference>()
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
-                val conf = Conference.fromJson(item)
-                conf.isBookmarked = true
+                val conf = Conference.fromJson(item).copy(isBookmarked = true)
                 list.add(conf)
             }
             list
@@ -93,8 +105,7 @@ class LocalConferenceStore(private val context: Context) {
     fun saveBookmarks(bookmarks: List<Conference>) {
         val array = JSONArray()
         bookmarks.forEach {
-            it.isBookmarked = true
-            array.put(it.toJson())
+            array.put(it.copy(isBookmarked = true).toJson())
         }
         prefs.edit().putString(KEY_BOOKMARKS_JSON, array.toString()).apply()
     }
@@ -122,13 +133,20 @@ class LocalConferenceStore(private val context: Context) {
 
     // Offline Conferences Cache
     fun cacheConferences(conferences: List<Conference>) {
-        try {
-            val file = File(context.filesDir, CACHE_FILE_NAME)
-            val array = JSONArray()
-            conferences.forEach { array.put(it.toJson()) }
-            file.writeText(array.toString())
-        } catch (e: Exception) {
-            e.printStackTrace()
+        synchronized(cacheLock) {
+            try {
+                val file = File(context.filesDir, CACHE_FILE_NAME)
+                val tmpFile = File(context.filesDir, "$CACHE_FILE_NAME.tmp")
+                val array = JSONArray()
+                conferences.forEach { array.put(it.toJson()) }
+                tmpFile.writeText(array.toString())
+                if (!tmpFile.renameTo(file)) {
+                    file.writeText(array.toString())
+                    tmpFile.delete()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
         }
     }
 
@@ -140,8 +158,8 @@ class LocalConferenceStore(private val context: Context) {
             val bookmarkedIds = getSavedBookmarks().map { it.id }.toSet()
             for (i in 0 until array.length()) {
                 val conf = Conference.fromJson(array.getJSONObject(i))
-                conf.isBookmarked = bookmarkedIds.contains(conf.id)
-                list.add(conf)
+                if (!conf.isPhilippines) continue
+                list.add(conf.copy(isBookmarked = bookmarkedIds.contains(conf.id)))
             }
             list
         } catch (e: Exception) {
@@ -150,31 +168,33 @@ class LocalConferenceStore(private val context: Context) {
     }
 
     fun getCachedConferences(): List<Conference> {
-        try {
-            val file = File(context.filesDir, CACHE_FILE_NAME)
-            val text: String = if (file.exists()) {
-                file.readText()
-            } else {
-                // Seed initial verified conferences from APK assets on first launch!
-                try {
-                    val seed = context.assets.open("seed_conferences.json").bufferedReader().use { it.readText() }
-                    file.writeText(seed)
-                    seed
-                } catch (e: Exception) {
-                    "[]"
+        synchronized(cacheLock) {
+            try {
+                val file = File(context.filesDir, CACHE_FILE_NAME)
+                val text: String = if (file.exists()) {
+                    file.readText()
+                } else {
+                    // Seed initial verified conferences from APK assets on first launch!
+                    try {
+                        val seed = context.assets.open("seed_conferences.json").bufferedReader().use { it.readText() }
+                        file.writeText(seed)
+                        seed
+                    } catch (e: Exception) {
+                        "[]"
+                    }
                 }
+                val array = JSONArray(text)
+                val list = mutableListOf<Conference>()
+                val bookmarkedIds = getSavedBookmarks().map { it.id }.toSet()
+                for (i in 0 until array.length()) {
+                    val conf = Conference.fromJson(array.getJSONObject(i))
+                    if (!conf.isPhilippines) continue
+                    list.add(conf.copy(isBookmarked = bookmarkedIds.contains(conf.id)))
+                }
+                return list
+            } catch (e: Exception) {
+                return emptyList()
             }
-            val array = JSONArray(text)
-            val list = mutableListOf<Conference>()
-            val bookmarkedIds = getSavedBookmarks().map { it.id }.toSet()
-            for (i in 0 until array.length()) {
-                val conf = Conference.fromJson(array.getJSONObject(i))
-                conf.isBookmarked = bookmarkedIds.contains(conf.id)
-                list.add(conf)
-            }
-            return list
-        } catch (e: Exception) {
-            return emptyList()
         }
     }
 }

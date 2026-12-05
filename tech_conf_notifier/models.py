@@ -37,6 +37,56 @@ TARGET_AUDIENCE_PERSONAS = [
     "General Public"
 ]
 
+PHILIPPINE_CITIES_AND_HUBS = (
+    "manila", "metro manila", "quezon city", "makati", "taguig", "bgc",
+    "bonifacio global city", "pasay", "pasig", "mandaluyong", "ortigas",
+    "alabang", "muntinlupa", "paranaque", "parañaque", "san juan, metro manila",
+    "san juan city", "caloocan", "marikina", "las pinas", "las piñas", "valenzuela",
+    "cebu", "lapu-lapu", "mandaue", "davao", "iloilo", "bacolod",
+    "baguio", "tagaytay", "clark freeport", "clark, pampanga", "angeles city",
+    "angeles, pampanga", "pampanga", "subic", "olongapo", "cagayan de oro",
+    "zamboanga", "dumaguete", "bohol", "tagbilaran", "boracay", "palawan",
+    "puerto princesa", "cavite", "santa rosa, laguna", "laguna, philippines",
+    "batangas", "lipa", "bulacan", "naga city", "legazpi", "tacloban",
+    "general santos", "butuan", "cotabato", "philippines", "pilipinas"
+)
+
+_SENTINEL_LOCATIONS = ("", "not announced", "unknown", "tba", "n/a", "null")
+_PH_HUB_PATTERN = re.compile(
+    r"(?<!\w)(" + "|".join(re.escape(hub) for hub in PHILIPPINE_CITIES_AND_HUBS) + r")(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def is_philippines_location(
+    country: Optional[str],
+    city: Optional[str] = None,
+    iso_country: Optional[str] = None,
+    location: Optional[str] = None,
+) -> bool:
+    """Determine whether an event's geographic fields indicate a location in the Philippines."""
+    country_clean = (country or "").strip().lower()
+    if country_clean and country_clean not in _SENTINEL_LOCATIONS:
+        return (
+            "philippines" in country_clean
+            or "pilipinas" in country_clean
+            or country_clean in ("ph", "phl")
+        )
+
+    if (iso_country or "").strip().upper() in ("PH", "PHL"):
+        return True
+
+    for text in (location, city):
+        val = (text or "").strip().lower()
+        if not val or val in _SENTINEL_LOCATIONS:
+            continue
+        if "los angeles" in val:
+            continue
+        if "(ph)" in val or _PH_HUB_PATTERN.search(val):
+            return True
+
+    return False
+
 
 def normalize_text_for_id(text: str) -> str:
     """Normalize text by lowercasing and stripping punctuation and recurring years."""
@@ -94,21 +144,20 @@ class Conference:
         
         # Enforce Philippines geographic tier
         c_lower = (self.country or "").lower()
-        city_lower = (self.city or "").lower()
-        if "philippines" in c_lower or "ph" == self.iso_country or any(
-            p in city_lower for p in ["manila", "cebu", "davao", "taguig", "makati", "pasig", "quezon city", "baguio"]
-        ):
+        if is_philippines_location(self.country, self.city, self.iso_country, self.location):
             self.geographic_tier = "local_ph"
-            if self.country == "Not announced" or not self.country:
+            self.iso_country = "PH"
+            if not self.country or self.country.strip().lower() in _SENTINEL_LOCATIONS:
                 self.country = "Philippines"
-                self.iso_country = "PH"
         elif any(sea in c_lower for sea in ["singapore", "malaysia", "indonesia", "thailand", "vietnam"]):
             self.geographic_tier = "sea_asean"
+        else:
+            self.geographic_tier = "international"
 
         # Deterministic Canonical Cluster ID
         if not self.id:
             s_date_str = self.start_date.isoformat() if self.start_date else "nodate"
-            clean_url = re.sub(r"^https?://(www\.)?", "", self.url.lower())
+            clean_url = re.sub(r"^https?://(www\.)?", "", (self.url or "").lower())
             clean_url = clean_url.split("?")[0].split("#")[0].rstrip("/")
             raw_key = f"{self.normalized_name}_{s_date_str}_{clean_url}"
             self.id = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
@@ -123,7 +172,7 @@ class Conference:
 
     @property
     def is_free(self) -> bool:
-        return self.fee_type == "free" or "free" in self.fee_amount.lower()
+        return self.fee_type == "free" or "free" in (self.fee_amount or "").lower()
 
     @property
     def has_cfp_open(self) -> bool:
@@ -214,10 +263,15 @@ class Conference:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> Conference:
-        s_date = datetime.strptime(data["start_date"], "%Y-%m-%d").date() if data.get("start_date") else date.today()
-        e_date = datetime.strptime(data["end_date"], "%Y-%m-%d").date() if data.get("end_date") else None
-        reg_dead = datetime.strptime(data["registration_deadline"], "%Y-%m-%d").date() if data.get("registration_deadline") else None
-        cfp_dead = datetime.strptime(data["cfp_deadline"], "%Y-%m-%d").date() if data.get("cfp_deadline") else None
+        def _parse_d(val: Any) -> Optional[date]:
+            if isinstance(val, str) and len(val.strip()) >= 10:
+                return date.fromisoformat(val.strip()[:10])
+            return None
+
+        s_date = _parse_d(data.get("start_date")) or datetime.now(MANILA_TZ).date()
+        e_date = _parse_d(data.get("end_date"))
+        reg_dead = _parse_d(data.get("registration_deadline"))
+        cfp_dead = _parse_d(data.get("cfp_deadline"))
 
         # Format backward compatibility
         fmt = data.get("format")
@@ -231,36 +285,36 @@ class Conference:
             category=cat,
             source=data.get("source", "unknown"),
             start_date=s_date,
-            url=data.get("url", ""),
-            id=data.get("id", ""),
-            normalized_name=data.get("normalized_name", ""),
+            url=data.get("url") or "",
+            id=data.get("id") or "",
+            normalized_name=data.get("normalized_name") or "",
             series_slug=data.get("series_slug"),
             subcategory=data.get("subcategory"),
-            secondary_categories=data.get("secondary_categories", []),
-            description=data.get("description", "Not available"),
-            organizer=data.get("organizer", "Not announced"),
+            secondary_categories=list(data.get("secondary_categories") or []),
+            description=data.get("description") or "Not available",
+            organizer=data.get("organizer") or "Not announced",
             end_date=e_date,
-            start_time=data.get("start_time", "Not announced"),
-            timezone=data.get("timezone", "Asia/Manila"),
-            location=data.get("location", "Not announced"),
-            city=data.get("city", "Not announced"),
-            country=data.get("country", "Not announced"),
+            start_time=data.get("start_time") or "Not announced",
+            timezone=data.get("timezone") or "Asia/Manila",
+            location=data.get("location") or "Not announced",
+            city=data.get("city") or "Not announced",
+            country=data.get("country") or "Not announced",
             iso_country=data.get("iso_country"),
-            geographic_tier=data.get("geographic_tier", "international"),
+            geographic_tier=data.get("geographic_tier") or "international",
             format=fmt,
-            event_type=data.get("event_type", "conference"),
+            event_type=data.get("event_type") or "conference",
             registration_url=data.get("registration_url"),
             registration_deadline=reg_dead,
             cfp_deadline=cfp_dead,
             cfp_url=data.get("cfp_url"),
-            fee_type=data.get("fee_type", "unknown"),
-            fee_amount=data.get("fee_amount", "Not announced"),
-            status=data.get("status", "scheduled"),
-            verification_status=data.get("verification_status", "unverified"),
+            fee_type=data.get("fee_type") or "unknown",
+            fee_amount=data.get("fee_amount") or "Not announced",
+            status=data.get("status") or "scheduled",
+            verification_status=data.get("verification_status") or "unverified",
             confidence_score=float(data.get("confidence_score", 0.5)),
-            target_audiences=data.get("target_audiences", ["Developers"]),
-            eligibility=data.get("eligibility", "Open to Students & Professionals (Student-Friendly)"),
+            target_audiences=list(data.get("target_audiences") or ["Developers"]),
+            eligibility=data.get("eligibility") or "Open to Students & Professionals (Student-Friendly)",
             is_student_friendly=bool(data.get("is_student_friendly", True)),
-            sources=data.get("sources", []),
-            metadata=data.get("metadata", {})
+            sources=list(data.get("sources") or []),
+            metadata=dict(data.get("metadata") or {})
         )

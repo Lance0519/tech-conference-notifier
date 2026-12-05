@@ -3,19 +3,20 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 from contextlib import contextmanager
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timezone, timedelta
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 from sqlalchemy import (
     create_engine, Column, String, Text, Date, Time, Float, Integer,
-    Boolean, DateTime, JSON, ForeignKey, UniqueConstraint, event, Index, text
+    Boolean, DateTime, JSON, ForeignKey, UniqueConstraint, event, Index, text, or_
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, scoped_session, Session
 from sqlalchemy.pool import QueuePool
 
-from tech_conf_notifier.models import Conference
+from tech_conf_notifier.models import Conference, MANILA_TZ
 
 logger = logging.getLogger("tech_conf_notifier.database")
 
@@ -68,6 +69,46 @@ class EventModel(Base):
         Index("idx_events_dates", "start_date", "end_date"),
         Index("idx_events_cat_format", "category", "format"),
     )
+
+    def to_conference(self) -> Conference:
+        """Hydrate a domain Conference dataclass from this ORM row."""
+        return Conference(
+            name=self.name,
+            category=self.category,
+            start_date=self.start_date,
+            end_date=self.end_date,
+            url=self.url,
+            id=self.id,
+            normalized_name=self.normalized_name,
+            series_slug=self.series_slug,
+            subcategory=self.subcategory,
+            secondary_categories=list(self.secondary_categories or []),
+            description=self.description or "Not available",
+            organizer=self.organizer or "Not announced",
+            start_time=self.start_time or "Not announced",
+            timezone=self.timezone or "Asia/Manila",
+            location=self.location or "Not announced",
+            city=self.city or "Not announced",
+            country=self.country or "Not announced",
+            iso_country=self.iso_country,
+            geographic_tier=self.geographic_tier or "international",
+            format=self.format or "in_person",
+            event_type=self.event_type or "conference",
+            registration_url=self.registration_url,
+            registration_deadline=self.registration_deadline,
+            cfp_deadline=self.cfp_deadline,
+            cfp_url=self.cfp_url,
+            fee_type=self.fee_type or "unknown",
+            fee_amount=self.fee_amount or "Not announced",
+            status=self.status or "scheduled",
+            verification_status=self.verification_status or "unverified",
+            confidence_score=float(self.confidence_score or 0.5),
+            target_audiences=list(self.target_audiences or ["Developers"]),
+            eligibility=getattr(self, "eligibility", None) or "Open to Students & Professionals (Student-Friendly)",
+            is_student_friendly=getattr(self, "is_student_friendly", True) if getattr(self, "is_student_friendly", None) is not None else True,
+            sources=list(self.sources or []),
+            metadata=dict(self.metadata_json or {}),
+        )
 
 
 class BookmarkModel(Base):
@@ -126,6 +167,7 @@ class Database:
     """Manages SQLite database with Write-Ahead Logging (WAL) and scoped sessions."""
 
     _instance: Optional[Database] = None
+    _instance_lock = threading.Lock()
 
     def __init__(self, db_path: str | Path = "tech_conferences.db"):
         self.db_path = Path(db_path)
@@ -166,9 +208,11 @@ class Database:
 
     @classmethod
     def get_instance(cls, db_path: str | Path = "tech_conferences.db") -> Database:
-        if cls._instance is None:
-            cls._instance = cls(db_path)
-        return cls._instance
+        target = Path(db_path).resolve()
+        with cls._instance_lock:
+            if cls._instance is None or Path(cls._instance.db_path).resolve() != target:
+                cls._instance = cls(db_path)
+            return cls._instance
 
     @contextmanager
     def session_scope(self):
@@ -182,9 +226,11 @@ class Database:
             raise
         finally:
             session.close()
+            self.SessionFactory.remove()
 
-    def upsert_conference(self, conf: Conference) -> None:
+    def upsert_conference(self, conf: Conference, allow_verification_override: bool = False) -> None:
         """Upsert a conference into the database."""
+        status_rank = {"verified": 3, "provisional": 2, "unverified": 1, "dead_link": 0}
         with self.session_scope() as session:
             existing = session.query(EventModel).filter_by(id=conf.id).first()
             if existing:
@@ -201,6 +247,8 @@ class Database:
                 existing.format = conf.format
                 existing.city = conf.city
                 existing.country = conf.country
+                existing.iso_country = conf.iso_country
+                existing.location = conf.location
                 existing.geographic_tier = conf.geographic_tier
                 existing.url = conf.url
                 if conf.registration_url:
@@ -212,8 +260,12 @@ class Database:
                 existing.fee_type = conf.fee_type
                 existing.fee_amount = conf.fee_amount
                 existing.status = conf.status
-                existing.verification_status = conf.verification_status
-                existing.confidence_score = conf.confidence_score
+                if allow_verification_override:
+                    existing.verification_status = conf.verification_status
+                elif existing.verification_status != "dead_link":
+                    if status_rank.get(conf.verification_status, 0) > status_rank.get(existing.verification_status, 0):
+                        existing.verification_status = conf.verification_status
+                existing.confidence_score = max(float(existing.confidence_score or 0.0), float(conf.confidence_score))
                 existing.target_audiences = conf.target_audiences
                 existing.eligibility = conf.eligibility
                 existing.is_student_friendly = conf.is_student_friendly
@@ -270,12 +322,16 @@ class Database:
         exclude_dead_links: bool = True
     ) -> List[Conference]:
         """Query upcoming conferences with flexible filtering."""
-        today = date.today()
-        max_date = date.fromordinal(today.toordinal() + days_lookahead)
+        today = datetime.now(MANILA_TZ).date()
+        clamped_days = max(0, min(int(days_lookahead), 3650))
+        max_date = today + timedelta(days=clamped_days)
 
         with self.session_scope() as session:
             q = session.query(EventModel).filter(
-                EventModel.start_date >= today,
+                or_(
+                    EventModel.end_date >= today,
+                    (EventModel.end_date.is_(None)) & (EventModel.start_date >= today),
+                ),
                 EventModel.start_date <= max_date,
                 EventModel.status != "cancelled"
             )
@@ -286,60 +342,50 @@ class Database:
             if category and category.lower() != "all":
                 q = q.filter(EventModel.category == category)
 
-            if format_filter and format_filter.lower() != "all":
-                q = q.filter(EventModel.format == format_filter)
+            if format_filter and format_filter.strip().lower() != "all":
+                fmt_clean = format_filter.strip().lower()
+                if fmt_clean == "online":
+                    q = q.filter(EventModel.format.in_(["virtual", "hybrid"]))
+                else:
+                    q = q.filter(EventModel.format == fmt_clean)
 
-            if country and country.lower() != "all":
-                if country.lower() == "philippines":
+            if country and country.strip().lower() != "all":
+                country_clean = country.strip().lower()
+                if country_clean in ("philippines", "ph", "phl"):
                     q = q.filter(EventModel.geographic_tier == "local_ph")
                 else:
-                    q = q.filter(EventModel.country.ilike(f"%{country}%"))
+                    escaped_country = country.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    q = q.filter(EventModel.country.ilike(f"%{escaped_country}%", escape="\\"))
 
             if search_query:
-                term = f"%{search_query}%"
+                escaped_q = search_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                term = f"%{escaped_q}%"
                 q = q.filter(
-                    EventModel.name.ilike(term) |
-                    EventModel.description.ilike(term) |
-                    EventModel.city.ilike(term) |
-                    EventModel.country.ilike(term)
+                    EventModel.name.ilike(term, escape="\\") |
+                    EventModel.description.ilike(term, escape="\\") |
+                    EventModel.city.ilike(term, escape="\\") |
+                    EventModel.country.ilike(term, escape="\\")
                 )
 
             q = q.order_by(EventModel.start_date.asc())
             rows = q.all()
+            return [r.to_conference() for r in rows]
 
-            results = []
-            for r in rows:
-                conf = Conference(
-                    name=r.name,
-                    category=r.category,
-                    start_date=r.start_date,
-                    end_date=r.end_date,
-                    url=r.url,
-                    id=r.id,
-                    normalized_name=r.normalized_name,
-                    description=r.description,
-                    organizer=r.organizer,
-                    city=r.city,
-                    country=r.country,
-                    location=r.location,
-                    format=r.format,
-                    event_type=r.event_type,
-                    geographic_tier=r.geographic_tier,
-                    registration_url=r.registration_url,
-                    cfp_deadline=r.cfp_deadline,
-                    cfp_url=r.cfp_url,
-                    fee_type=r.fee_type,
-                    fee_amount=r.fee_amount,
-                    status=r.status,
-                    verification_status=r.verification_status,
-                    confidence_score=r.confidence_score,
-                    target_audiences=r.target_audiences or ["Developers"],
-                    eligibility=getattr(r, "eligibility", None) or "Open to Students & Professionals (Student-Friendly)",
-                    is_student_friendly=getattr(r, "is_student_friendly", True) if getattr(r, "is_student_friendly", None) is not None else True,
-                    sources=r.sources or []
-                )
-                results.append(conf)
-            return results
+    def purge_non_philippines_events(self) -> int:
+        """Delete all events not classified under the Philippines geographic tier."""
+        with self.session_scope() as session:
+            deleted = (
+                session.query(EventModel)
+                .filter(or_(EventModel.geographic_tier != "local_ph", EventModel.geographic_tier.is_(None)))
+                .delete(synchronize_session=False)
+            )
+            return int(deleted or 0)
+
+    def get_dead_link_event_ids(self) -> set[str]:
+        """Return the set of event IDs currently flagged as dead_link."""
+        with self.session_scope() as session:
+            rows = session.query(EventModel.id).filter(EventModel.verification_status == "dead_link").all()
+            return {r[0] for r in rows}
 
     def toggle_bookmark(self, event_id: str, user_id: str = "default") -> bool:
         """Toggles bookmark status. Returns True if saved, False if removed."""

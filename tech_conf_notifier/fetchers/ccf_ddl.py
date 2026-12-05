@@ -134,7 +134,10 @@ class CCFDeadlinesFetcher(BaseFetcher):
             req = urllib.request.Request(url, headers={"User-Agent": "TechConferenceNotifier/1.0"})
             with urllib.request.urlopen(req, timeout=8) as resp:
                 if resp.status == 200:
-                    raw_text = resp.read().decode("utf-8")
+                    raw_bytes = resp.read(5 * 1024 * 1024 + 1)
+                    if len(raw_bytes) > 5 * 1024 * 1024:
+                        return None
+                    raw_text = raw_bytes.decode("utf-8")
                     with open(cache_file, "w", encoding="utf-8") as f:
                         f.write(raw_text)
                     return raw_text

@@ -1,18 +1,49 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
+import socket
 import urllib.request
 import urllib.error
+from dataclasses import replace
 import requests
-import urllib3
 from datetime import date, datetime
 from typing import List, Dict, Any, Optional, Tuple
+from urllib.parse import urlparse
 
 from tech_conf_notifier.models import Conference
 
-urllib3.disable_warnings()
 logger = logging.getLogger("tech_conf_notifier.verification")
+
+
+def is_safe_public_http_url(url: str) -> bool:
+    """Validate that a URL is http/https and does not target loopback, private, or link-local hosts."""
+    try:
+        parsed = urlparse((url or "").strip())
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return False
+        host = (parsed.hostname or "").strip().lower()
+        if not host or host in ("localhost", "localhost.localdomain"):
+            return False
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            return ip_obj.is_global
+        except ValueError:
+            pass
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                addr = info[4][0]
+                ip_obj = ipaddress.ip_address(addr.split("%")[0])
+                if not ip_obj.is_global:
+                    return False
+        except OSError:
+            # DNS resolution may be unavailable in offline tests; allow non-literal public domain names
+            pass
+        return True
+    except Exception:
+        return False
 
 
 def jaro_winkler_similarity(s1: str, s2: str) -> float:
@@ -88,29 +119,32 @@ class EventVerifier:
 
     @classmethod
     def sanitize_sentinels(cls, conf: Conference) -> Conference:
-        """Enforces strict 'Not announced' / 'Not available' sentinel policies."""
-        if not conf.organizer or conf.organizer.strip() in ("", "TBA", "Unknown", "N/A"):
-            conf.organizer = "Not announced"
-        if not conf.location or conf.location.strip() in ("", "TBA", "Unknown", "N/A"):
-            conf.location = "Not announced"
-        if not conf.city or conf.city.strip() in ("", "TBA", "Unknown", "N/A"):
-            conf.city = "Not announced"
-        if not conf.country or conf.country.strip() in ("", "TBA", "Unknown", "N/A"):
-            conf.country = "Not announced"
-        if not conf.description or conf.description.strip() in ("", "TBA", "Unknown", "N/A"):
-            conf.description = "Not available"
-        if not conf.fee_amount or conf.fee_amount.strip() in ("", "TBA", "Unknown", "N/A"):
-            conf.fee_amount = "Not announced"
-        return conf
+        """Return a copy of conf with strict 'Not announced' / 'Not available' sentinel policies."""
+        sentinels = {"", "tba", "unknown", "n/a"}
+
+        def _clean(val: Optional[str], fallback: str) -> str:
+            if not val or val.strip().lower() in sentinels:
+                return fallback
+            return val
+
+        return replace(
+            conf,
+            organizer=_clean(conf.organizer, "Not announced"),
+            location=_clean(conf.location, "Not announced"),
+            city=_clean(conf.city, "Not announced"),
+            country=_clean(conf.country, "Not announced"),
+            description=_clean(conf.description, "Not available"),
+            fee_amount=_clean(conf.fee_amount, "Not announced"),
+        )
 
     @classmethod
     def verify_url_health(cls, url: str, timeout: int = 5) -> Tuple[bool, Optional[str], Optional[int]]:
         """
         Probes a URL to verify it's reachable and not a dead link.
-        Uses requests with modern browser User-Agent and automatic redirect following.
+        Enforces public http/https URL validation and bounded streaming reads.
         Returns (is_healthy, final_url, status_code).
         """
-        if not url or not url.startswith("http"):
+        if not is_safe_public_http_url(url):
             return False, None, None
 
         headers = {
@@ -118,20 +152,30 @@ class EventVerifier:
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
         }
         try:
-            r = requests.get(url, headers=headers, timeout=timeout, verify=False, allow_redirects=True)
-            # 2xx and 3xx are completely healthy
-            if 200 <= r.status_code < 400:
-                return True, r.url, r.status_code
-            # 401 or 403 are often Cloudflare / bot-protection shields on real official sites
-            if r.status_code in (401, 403):
-                return True, url, r.status_code
-            return False, None, r.status_code
+            r = requests.get(url, headers=headers, timeout=timeout, verify=True, allow_redirects=True, stream=True)
+            try:
+                final_url = r.url
+                if final_url and not is_safe_public_http_url(final_url):
+                    return False, None, None
+                # 2xx and 3xx are completely healthy
+                if 200 <= r.status_code < 400:
+                    return True, final_url, r.status_code
+                # 401 or 403 are often Cloudflare / bot-protection shields on real official sites
+                if r.status_code in (401, 403):
+                    return True, url, r.status_code
+                return False, None, r.status_code
+            finally:
+                if hasattr(r, "close"):
+                    r.close()
         except Exception:
             # Fallback to urllib if requests encounters connection adapter error
             try:
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    return 200 <= resp.status < 400, resp.geturl(), resp.status
+                    final_url = resp.geturl()
+                    if final_url and not is_safe_public_http_url(final_url):
+                        return False, None, None
+                    return 200 <= resp.status < 400, final_url, resp.status
             except urllib.error.HTTPError as e:
                 if e.code in (401, 403):
                     return True, url, e.code
@@ -169,12 +213,18 @@ class EventVerifier:
 
         # Exact canonical URL match
         if c1.url and c2.url:
-            u1 = re.sub(r"^https?://(www\.)?", "", c1.url.lower().rstrip("/")).split("?")[0]
-            u2 = re.sub(r"^https?://(www\.)?", "", c2.url.lower().rstrip("/")).split("?")[0]
+            u1 = re.sub(r"^https?://(www\.)?", "", c1.url.lower()).split("?")[0].split("#")[0].rstrip("/")
+            u2 = re.sub(r"^https?://(www\.)?", "", c2.url.lower()).split("?")[0].split("#")[0].rstrip("/")
             if u1 and u1 == u2:
                 return True
 
-        # Fuzzy token sort similarity
+        # Fuzzy token sort similarity (avoid merging distinct cities on the same weekend)
+        city1 = (c1.city or "").strip().lower()
+        city2 = (c2.city or "").strip().lower()
+        if city1 and city2 and city1 != "not announced" and city2 != "not announced":
+            if city1 not in city2 and city2 not in city1:
+                return False
+
         sim = token_sort_similarity(c1.normalized_name, c2.normalized_name)
         if sim >= 0.88:
             return True
@@ -183,29 +233,34 @@ class EventVerifier:
 
     @classmethod
     def merge_events(cls, primary: Conference, secondary: Conference) -> Conference:
-        """Merges duplicate listings, preserving the most complete verified details."""
-        # Preserve richer description
-        if (not primary.description or primary.description == "Not available") and secondary.description != "Not available":
-            primary.description = secondary.description
-
-        # Preserve registration/CFP details
-        if not primary.registration_url and secondary.registration_url:
-            primary.registration_url = secondary.registration_url
-        if not primary.cfp_deadline and secondary.cfp_deadline:
-            primary.cfp_deadline = secondary.cfp_deadline
-        if not primary.cfp_url and secondary.cfp_url:
-            primary.cfp_url = secondary.cfp_url
-
-        # Preserve organizer
-        if (not primary.organizer or primary.organizer == "Not announced") and secondary.organizer != "Not announced":
-            primary.organizer = secondary.organizer
-
-        # Combine source provenance
-        if secondary.source and secondary.source not in [s.get("source_name") for s in primary.sources]:
-            primary.sources.append({
+        """Return a new merged Conference preserving the most complete verified details."""
+        sources = list(primary.sources)
+        if secondary.source and secondary.source not in [s.get("source_name") for s in sources]:
+            sources.append({
                 "source_name": secondary.source,
                 "url": secondary.url,
                 "merged_at": datetime.now().isoformat()
             })
 
-        return primary
+        status_rank = {"verified": 3, "provisional": 2, "unverified": 1, "dead_link": 0}
+        best_status = (
+            secondary.verification_status
+            if status_rank.get(secondary.verification_status, 0) > status_rank.get(primary.verification_status, 0)
+            else primary.verification_status
+        )
+
+        return replace(
+            primary,
+            description=secondary.description if (not primary.description or primary.description == "Not available") and secondary.description != "Not available" else primary.description,
+            registration_url=primary.registration_url or secondary.registration_url,
+            cfp_deadline=primary.cfp_deadline or secondary.cfp_deadline,
+            cfp_url=primary.cfp_url or secondary.cfp_url,
+            organizer=secondary.organizer if (not primary.organizer or primary.organizer == "Not announced") and secondary.organizer != "Not announced" else primary.organizer,
+            city=secondary.city if (not primary.city or primary.city == "Not announced") and secondary.city != "Not announced" else primary.city,
+            location=secondary.location if (not primary.location or primary.location == "Not announced") and secondary.location != "Not announced" else primary.location,
+            fee_type=secondary.fee_type if primary.fee_type == "unknown" and secondary.fee_type != "unknown" else primary.fee_type,
+            fee_amount=secondary.fee_amount if (not primary.fee_amount or primary.fee_amount == "Not announced") and secondary.fee_amount != "Not announced" else primary.fee_amount,
+            verification_status=best_status,
+            confidence_score=max(primary.confidence_score, secondary.confidence_score),
+            sources=sources,
+        )

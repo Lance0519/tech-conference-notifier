@@ -6,6 +6,7 @@ import pytest
 from tech_conf_notifier.models import (
     Conference,
     normalize_text_for_id,
+    is_philippines_location,
     MANDATORY_CATEGORIES,
     TARGET_AUDIENCE_PERSONAS,
     MANILA_TZ
@@ -249,3 +250,30 @@ class TestConferenceModel:
         rebuilt = Conference.from_dict(d)
         assert rebuilt.is_student_friendly is True
         assert rebuilt.eligibility == conf.eligibility
+
+    def test_is_philippines_location_helper(self):
+        # Expanded PH hubs and case-insensitive ISO
+        assert is_philippines_location(None, "Pasay City") is True
+        assert is_philippines_location(None, "Tagaytay") is True
+        assert is_philippines_location(None, "Iloilo") is True
+        assert is_philippines_location(None, "Clark Freeport") is True
+        assert is_philippines_location(None, "Bacolod") is True
+        assert is_philippines_location(None, "Cagayan de Oro") is True
+        assert is_philippines_location("Not announced", None, iso_country="PH") is True
+        assert is_philippines_location("Not announced", None, iso_country="ph") is True
+        assert is_philippines_location("Philippines", "Makati") is True
+
+        # Reject explicit non-PH countries and ambiguous city false positives
+        assert is_philippines_location("USA", "Manila") is False
+        assert is_philippines_location("Puerto Rico", "San Juan") is False
+        assert is_philippines_location("Not announced", "Los Angeles") is False
+        assert is_philippines_location("Not announced", "San Juan") is False
+        assert is_philippines_location("Not announced", "Clark County") is False
+        assert is_philippines_location("Singapore", "Singapore") is False
+        assert is_philippines_location("Not announced", "Not announced") is False
+
+        # Case-insensitive iso_country in Conference.__post_init__
+        c_iso = Conference(name="ISO Conf", iso_country="ph")
+        assert c_iso.geographic_tier == "local_ph"
+        assert c_iso.is_philippines is True
+        assert c_iso.iso_country == "PH"

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 import yaml
@@ -67,12 +67,12 @@ class AppConfig:
     topics: List[str] = field(default_factory=lambda: [
         "all"  # or specific: "general", "security", "devops", "python", "javascript", "data", "ai", "cloud", "mobile"
     ])
-    days_lookahead: int = 60  # Only show conferences in the next N days
+    days_lookahead: int = 180  # Only show conferences in the next N days
     min_days_notice: int = 0  # Alert if starts in >= min_days_notice
     format_filter: str = "all"  # "all", "online", "in_person"
-    country_filter: List[str] = field(default_factory=list)  # Empty means any country
+    country_filter: List[str] = field(default_factory=lambda: ["Philippines"])  # Empty means any country
     keywords: List[str] = field(default_factory=list)  # Filter by keywords in name or description
-    include_academic: bool = True  # Include CCF-Deadlines academic/research CS conferences
+    include_academic: bool = False  # Include CCF-Deadlines academic/research CS conferences
     remind_days_before: List[int] = field(default_factory=lambda: [7, 1])  # Re-notify 7 days & 1 day before
     notifiers: NotifiersConfig = field(default_factory=NotifiersConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
@@ -87,16 +87,29 @@ class AppConfig:
             config.save(path)
             return config
 
-        with open(path, "r", encoding="utf-8") as f:
-            raw = yaml.safe_load(f) or {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = yaml.safe_load(f) or {}
+        except Exception:
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+
+        def _filter_fields(dc_cls, data: Any) -> Dict[str, Any]:
+            if not isinstance(data, dict):
+                return {}
+            allowed = {f.name for f in fields(dc_cls)}
+            return {k: v for k, v in data.items() if k in allowed}
 
         # Parse nested dataclasses safely
-        notif_raw = raw.get("notifiers", {})
-        desktop_cfg = DesktopNotifierConfig(**notif_raw.get("desktop", {}))
-        discord_cfg = DiscordNotifierConfig(**notif_raw.get("discord", {}))
-        telegram_cfg = TelegramNotifierConfig(**notif_raw.get("telegram", {}))
-        email_cfg = EmailNotifierConfig(**notif_raw.get("email", {}))
-        digest_cfg = DigestNotifierConfig(**notif_raw.get("digest", {}))
+        notif_raw = raw.get("notifiers") or {}
+        if not isinstance(notif_raw, dict):
+            notif_raw = {}
+        desktop_cfg = DesktopNotifierConfig(**_filter_fields(DesktopNotifierConfig, notif_raw.get("desktop")))
+        discord_cfg = DiscordNotifierConfig(**_filter_fields(DiscordNotifierConfig, notif_raw.get("discord")))
+        telegram_cfg = TelegramNotifierConfig(**_filter_fields(TelegramNotifierConfig, notif_raw.get("telegram")))
+        email_cfg = EmailNotifierConfig(**_filter_fields(EmailNotifierConfig, notif_raw.get("email")))
+        digest_cfg = DigestNotifierConfig(**_filter_fields(DigestNotifierConfig, notif_raw.get("digest")))
 
         notifiers = NotifiersConfig(
             desktop=desktop_cfg,
@@ -106,22 +119,38 @@ class AppConfig:
             digest=digest_cfg
         )
 
-        sched_raw = raw.get("schedule", {})
-        schedule = ScheduleConfig(**sched_raw)
+        sched_raw = raw.get("schedule") or {}
+        schedule = ScheduleConfig(**_filter_fields(ScheduleConfig, sched_raw))
+
+        raw_cf = raw.get("country_filter", ["Philippines"])
+        if isinstance(raw_cf, str):
+            country_filter = [raw_cf] if raw_cf.strip() else []
+        elif isinstance(raw_cf, list):
+            country_filter = [str(c) for c in raw_cf if c is not None]
+        else:
+            country_filter = ["Philippines"]
+
+        raw_topics = raw.get("topics") or ["all"]
+        if isinstance(raw_topics, str):
+            raw_topics = [raw_topics]
+        raw_keywords = raw.get("keywords") or []
+        if isinstance(raw_keywords, str):
+            raw_keywords = [raw_keywords]
+        raw_remind = raw.get("remind_days_before") or [7, 1]
 
         return cls(
-            topics=raw.get("topics", ["all"]),
-            days_lookahead=raw.get("days_lookahead", 60),
-            min_days_notice=raw.get("min_days_notice", 0),
-            format_filter=raw.get("format_filter", "all"),
-            country_filter=raw.get("country_filter", []),
-            keywords=raw.get("keywords", []),
-            include_academic=raw.get("include_academic", True),
-            remind_days_before=raw.get("remind_days_before", [7, 1]),
+            topics=raw_topics,
+            days_lookahead=int(raw.get("days_lookahead") or 180),
+            min_days_notice=int(raw.get("min_days_notice") or 0),
+            format_filter=str(raw.get("format_filter") or "all"),
+            country_filter=country_filter,
+            keywords=raw_keywords,
+            include_academic=bool(raw.get("include_academic", False)),
+            remind_days_before=raw_remind,
             notifiers=notifiers,
             schedule=schedule,
-            custom_conferences_file=raw.get("custom_conferences_file", "custom_conferences.json"),
-            cache_ttl_hours=raw.get("cache_ttl_hours", 12)
+            custom_conferences_file=str(raw.get("custom_conferences_file") or "custom_conferences.json"),
+            cache_ttl_hours=int(raw.get("cache_ttl_hours") or 12)
         )
 
     def save(self, config_path: str | Path = "config.yaml") -> None:

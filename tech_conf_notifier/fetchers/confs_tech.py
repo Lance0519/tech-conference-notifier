@@ -10,7 +10,7 @@ import urllib.request
 import urllib.error
 
 from tech_conf_notifier.fetchers.base import BaseFetcher
-from tech_conf_notifier.models import Conference
+from tech_conf_notifier.models import Conference, is_philippines_location
 from tech_conf_notifier.classifier import EventClassifier
 
 logger = logging.getLogger("tech_conf_notifier.fetchers.confs_tech")
@@ -31,10 +31,16 @@ class ConfsTechFetcher(BaseFetcher):
 
     BASE_URL = "https://raw.githubusercontent.com/tech-conferences/conference-data/main/conferences/{year}/{topic}.json"
 
-    def __init__(self, cache_dir: str | Path = ".cache/confs_tech", cache_ttl_hours: int = 12):
+    def __init__(
+        self,
+        cache_dir: str | Path = ".cache/confs_tech",
+        cache_ttl_hours: int = 12,
+        ph_only: bool = False,
+    ):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.cache_ttl_seconds = cache_ttl_hours * 3600
+        self.ph_only = ph_only
 
     @property
     def name(self) -> str:
@@ -59,7 +65,10 @@ class ConfsTechFetcher(BaseFetcher):
             req = urllib.request.Request(url, headers={"User-Agent": "TechConferenceNotifier/1.0"})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 if resp.status == 200:
-                    raw_data = resp.read().decode("utf-8")
+                    raw_bytes = resp.read(5 * 1024 * 1024 + 1)
+                    if len(raw_bytes) > 5 * 1024 * 1024:
+                        return None
+                    raw_data = raw_bytes.decode("utf-8")
                     data = json.loads(raw_data)
                     with open(cache_file, "w", encoding="utf-8") as f:
                         f.write(raw_data)
@@ -85,38 +94,51 @@ class ConfsTechFetcher(BaseFetcher):
         conferences: List[Conference] = []
         seen_ids = set()
 
-        # Fetch key topics
-        fetch_topics = ALL_CONFS_TECH_TOPICS
+        # Fetch key topics (respect explicit topic list when provided)
+        if topics and "all" not in [t.strip().lower() for t in topics if t]:
+            normalized_topics = [t.strip().lower() for t in topics if t and t.strip()]
+            fetch_topics = [t for t in ALL_CONFS_TECH_TOPICS if t in normalized_topics] or ALL_CONFS_TECH_TOPICS
+        else:
+            fetch_topics = ALL_CONFS_TECH_TOPICS
 
         for year in years:
             for topic in fetch_topics:
                 items = self._get_cached_or_download(year, topic)
-                if not items:
+                if not items or not isinstance(items, list):
                     continue
 
                 for item in items:
+                    if not isinstance(item, dict):
+                        continue
                     raw_start = item.get("startDate")
-                    if not raw_start:
+                    if not isinstance(raw_start, str) or not raw_start.strip():
                         continue
                     try:
-                        conf_start = datetime.strptime(raw_start, "%Y-%m-%d").date()
-                    except ValueError:
+                        conf_start = datetime.strptime(raw_start.strip()[:10], "%Y-%m-%d").date()
+                    except (ValueError, TypeError):
                         continue
 
                     raw_end = item.get("endDate")
                     conf_end = None
-                    if raw_end:
+                    if isinstance(raw_end, str) and raw_end.strip():
                         try:
-                            conf_end = datetime.strptime(raw_end, "%Y-%m-%d").date()
-                        except ValueError:
+                            conf_end = datetime.strptime(raw_end.strip()[:10], "%Y-%m-%d").date()
+                        except (ValueError, TypeError):
                             conf_end = conf_start
 
                     effective_end = conf_end or conf_start
                     if effective_end < start_date or conf_start > end_date:
                         continue
 
-                    name = item.get("name", "Unnamed Conference").strip()
-                    url = item.get("url", "").strip()
+                    city = str(item.get("city") or "Not announced").strip() or "Not announced"
+                    country = str(item.get("country") or "Not announced").strip() or "Not announced"
+                    if self.ph_only and not is_philippines_location(country, city):
+                        continue
+
+                    name = str(item.get("name") or "Unnamed Conference").strip()
+                    url = str(item.get("url") or "").strip()
+                    if url and not url.lower().startswith(("http://", "https://")):
+                        continue
 
                     # Gatekeeper check
                     is_tech, reason = EventClassifier.is_tech_event(name, "")
@@ -135,8 +157,6 @@ class ConfsTechFetcher(BaseFetcher):
                         except ValueError:
                             pass
 
-                    city = item.get("city") or "Not announced"
-                    country = item.get("country") or "Not announced"
                     online = bool(item.get("online", False))
                     fmt = "virtual" if online else "in_person"
                     cfp_url = item.get("cfpUrl")

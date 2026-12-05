@@ -1,11 +1,12 @@
 topics:
 - all
-days_lookahead: 60
+days_lookahead: 180
 min_days_notice: 0
 format_filter: all
-country_filter: []
+country_filter:
+- Philippines
 keywords: []
-include_academic: true
+include_academic: false
 remind_days_before:
 - 7
 - 1

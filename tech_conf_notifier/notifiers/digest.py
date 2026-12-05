@@ -1,14 +1,33 @@
 from __future__ import annotations
 
+import html
 import logging
 from datetime import datetime
 from pathlib import Path
 from typing import List
+from urllib.parse import urlparse
 
-from tech_conf_notifier.models import Conference
+from tech_conf_notifier.models import Conference, MANILA_TZ
 from tech_conf_notifier.notifiers.base import BaseNotifier
 
 logger = logging.getLogger("tech_conf_notifier.notifiers.digest")
+
+
+def _safe_http_url(url: str) -> str:
+    """Return url only if it uses an http/https scheme with a host; otherwise '#'."""
+    raw = (url or "").strip()
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+            return raw
+    except Exception:
+        pass
+    return "#"
+
+
+def _safe_md_text(text: str) -> str:
+    """Escape pipe and newline characters so Markdown tables cannot break."""
+    return (text or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 class DigestNotifier(BaseNotifier):
@@ -34,37 +53,42 @@ class DigestNotifier(BaseNotifier):
 
     def test_notification(self) -> bool:
         sample = [Conference(
-            name="Sample Global Tech Summit 2026",
+            name="Sample Philippines Tech Summit 2026",
             category="Information Technology",
-            start_date=datetime.now().date(),
+            start_date=datetime.now(MANILA_TZ).date(),
+            city="Manila",
+            country="Philippines",
             url="https://example.com"
         )]
         return self.notify(sample)
 
     def _write_markdown(self, conferences: List[Conference]) -> None:
-        now_str = datetime.now().strftime("%B %d, %Y %I:%M %p")
+        now_str = datetime.now(MANILA_TZ).strftime("%B %d, %Y %I:%M %p")
         lines = [
-            "# 🔔 Upcoming IT, Computer Science & Technology Conferences",
+            "# 🇵🇭 Upcoming Philippines IT, Computer Science & Technology Conferences",
             f"*Generated on {now_str}*\n",
-            "> 🎓 **Student-Friendly Guarantee:** All listed conferences welcome students, learners, and aspiring tech enthusiasts alongside industry professionals! Look for student discount passes, academic tracks, and volunteer opportunities.\n",
+            "> 🎓 **Student & Learner Info:** Many Philippine tech conferences offer student discounts, academic tracks, and volunteer slots — check each event's official website for eligibility.\n",
             "| Event Name | Category | Date | Location | Format | Status | Official Link |",
             "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
         ]
 
         for c in conferences:
             flag = "🇵🇭 " if c.is_philippines else ""
-            fmt = c.format.capitalize()
+            fmt = _safe_md_text(c.format.capitalize())
             student_tag = " 🎓 *(Student-Friendly)*" if c.is_student_friendly else ""
+            safe_url = _safe_http_url(c.url)
             lines.append(
-                f"| **{c.name}**{student_tag} | {c.category} | {c.formatted_date_range} | {flag}{c.location_str} | {fmt} | {c.status_label} | [Visit Site]({c.url}) |"
+                f"| **{_safe_md_text(c.name)}**{student_tag} | {_safe_md_text(c.category)} | {_safe_md_text(c.formatted_date_range)} | {flag}{_safe_md_text(c.location_str)} | {fmt} | {_safe_md_text(c.status_label)} | [Visit Site]({safe_url}) |"
             )
 
-        with open(self.output_markdown, "w", encoding="utf-8") as f:
+        md_path = Path(self.output_markdown)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(md_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
 
     def _write_html(self, conferences: List[Conference]) -> None:
-        now_str = datetime.now().strftime("%B %d, %Y %I:%M %p")
-        cards_html = ""
+        now_str = datetime.now(MANILA_TZ).strftime("%B %d, %Y %I:%M %p")
+        cards_parts: List[str] = []
 
         for c in conferences:
             flag = "🇵🇭 " if c.is_philippines else "🌐 "
@@ -76,39 +100,51 @@ class DigestNotifier(BaseNotifier):
             elif c.category == "Cloud Computing and DevOps":
                 badge_color = "#06b6d4"
 
+            esc_cat = html.escape(c.category, quote=True)
+            esc_country = html.escape(c.country, quote=True)
+            esc_status = html.escape(c.status_label, quote=True)
+            esc_name = html.escape(c.name, quote=True)
+            esc_dates = html.escape(c.formatted_date_range, quote=True)
+            esc_loc = html.escape(c.location_str, quote=True)
+            esc_org = html.escape(c.organizer, quote=True)
+            esc_desc = html.escape(c.description, quote=True) if c.description != "Not available" else ""
+            esc_url = html.escape(_safe_http_url(c.url), quote=True)
+            esc_elig = html.escape(c.eligibility, quote=True)
+
             cfp_html = f"<div class='cfp'>📝 CFP: {c.cfp_deadline.strftime('%b %d, %Y')}</div>" if c.cfp_deadline else ""
-            fee_html = f"<span class='fee'>{c.fee_amount}</span>" if c.fee_amount != "Not announced" else ""
+            fee_html = f"<span class='fee'>{html.escape(c.fee_amount, quote=True)}</span>" if c.fee_amount != "Not announced" else ""
             student_badge = "<span class='badge' style='background:#10b98122; color:#10b981; border:1px solid #10b98144;'>🎓 Student Friendly</span>" if c.is_student_friendly else ""
 
-            cards_html += f"""
-            <div class="card" data-category="{c.category}" data-country="{c.country}">
+            cards_parts.append(f"""
+            <div class="card" data-category="{esc_cat}" data-country="{esc_country}">
                 <div class="card-header">
-                    <span class="badge" style="background:{badge_color}22; color:{badge_color}; border:1px solid {badge_color}44;">{c.category}</span>
+                    <span class="badge" style="background:{badge_color}22; color:{badge_color}; border:1px solid {badge_color}44;">{esc_cat}</span>
                     {student_badge}
-                    <span class="status">{c.status_label}</span>
+                    <span class="status">{esc_status}</span>
                 </div>
-                <h3>{c.name}</h3>
+                <h3>{esc_name}</h3>
                 <div class="meta">
-                    <div>📅 {c.formatted_date_range}</div>
-                    <div>📍 {flag}{c.location_str}</div>
-                    <div>🎓 Eligibility: Student-Friendly (Students & Pros Welcome)</div>
-                    <div>🏢 {c.organizer}</div>
+                    <div>📅 {esc_dates}</div>
+                    <div>📍 {flag}{esc_loc}</div>
+                    <div>🎓 Eligibility: {esc_elig}</div>
+                    <div>🏢 {esc_org}</div>
                 </div>
-                <p class="desc">{c.description if c.description != 'Not available' else ''}</p>
+                <p class="desc">{esc_desc}</p>
                 <div class="card-footer">
                     {cfp_html}
                     {fee_html}
-                    <a href="{c.url}" target="_blank" rel="noopener noreferrer" class="btn">View Official Website &rarr;</a>
+                    <a href="{esc_url}" target="_blank" rel="noopener noreferrer" class="btn">View Official Website &rarr;</a>
                 </div>
             </div>
-            """
+            """)
+        cards_html = "".join(cards_parts)
 
         html_doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Upcoming IT & Tech Conferences</title>
+    <title>Upcoming Philippines IT & Tech Conferences</title>
     <style>
         :root {{
             --bg: #0f172a;
@@ -232,19 +268,19 @@ class DigestNotifier(BaseNotifier):
         <header>
             <div style="display:flex; justify-content:center; align-items:center; gap:12px; margin-bottom:8px;">
                 <img src="static/logo.jpg" alt="Logo" style="width:48px; height:48px; border-radius:12px; border:2px solid var(--accent); object-fit:cover;">
-                <h1 style="margin:0;">Upcoming IT, Computer Science & Tech Conferences</h1>
+                <h1 style="margin:0;">🇵🇭 Upcoming Philippines IT, Computer Science & Tech Conferences</h1>
             </div>
-            <p style="color:var(--text-muted);">Discovered automatically &bull; Last updated {now_str}</p>
+            <p style="color:var(--text-muted);">Philippines-only discovery &bull; Last updated {now_str}</p>
         </header>
         <div style="background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.3); border-radius:12px; padding:14px 20px; margin-bottom:24px; display:flex; align-items:center; gap:14px;">
             <span style="font-size:26px;">🎓</span>
             <div>
-                <strong style="color:#10b981; font-size:15px;">Student-Friendly Conferences:</strong>
-                <span style="color:#cbd5e1; font-size:14px;"> All listed conferences are open to students, researchers, and learners &mdash; not for industry professionals only! Look out for student discount passes, academic tracks, and volunteer perks.</span>
+                <strong style="color:#10b981; font-size:15px;">Student &amp; Learner Info:</strong>
+                <span style="color:#cbd5e1; font-size:14px;"> Many Philippine tech conferences offer student discount passes, academic tracks, and volunteer perks &mdash; check each event&apos;s official website for eligibility.</span>
             </div>
         </div>
         <div class="search-bar">
-            <input type="text" id="searchInput" placeholder="Search conferences, topics, cities, or countries..." onkeyup="filterCards()">
+            <input type="text" id="searchInput" placeholder="Search Philippine conferences, topics, or cities..." onkeyup="filterCards()">
         </div>
         <div class="grid" id="cardGrid">
             {cards_html}
@@ -263,5 +299,7 @@ class DigestNotifier(BaseNotifier):
 </body>
 </html>
         """
-        with open(self.output_html, "w", encoding="utf-8") as f:
+        html_path = Path(self.output_html)
+        html_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(html_path, "w", encoding="utf-8") as f:
             f.write(html_doc)

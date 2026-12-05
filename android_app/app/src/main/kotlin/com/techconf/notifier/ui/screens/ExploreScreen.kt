@@ -61,14 +61,13 @@ fun ExploreScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(initialCategory) }
-    var selectedRegion by remember { mutableStateOf("All") } // "All", "Philippines", "ASEAN", "Global"
     var selectedFormat by remember { mutableStateOf("All") } // "All", "in_person", "virtual", "hybrid"
     var cfpOnly by remember { mutableStateOf(false) }
     var studentFriendlyOnly by remember { mutableStateOf(false) }
 
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var conferences by remember { mutableStateOf<List<Conference>>(emptyList()) }
+    var allPhConferences by remember { mutableStateOf<List<Conference>>(emptyList()) }
 
     // Synchronize initialCategory if it changes from outside
     LaunchedEffect(initialCategory) {
@@ -77,54 +76,43 @@ fun ExploreScreen(
         }
     }
 
-    // Function to reload conferences
-    fun loadConferences() {
-        scope.launch {
-            isLoading = true
-            errorMessage = null
-
-            val formatParam = if (selectedFormat != "All") selectedFormat else null
-            val categoryParam = selectedCategory
-            val countryParam = if (selectedRegion == "Philippines") "Philippines" else null
-
-            val result = apiService.getEvents(
-                category = categoryParam,
-                format = formatParam,
-                country = countryParam,
-                search = if (searchQuery.isNotBlank()) searchQuery else null,
-                days = 180
-            )
-
-            if (result.isSuccess) {
-                var list = result.getOrNull() ?: emptyList()
-
-                // Client side filters for finer granular criteria
-                if (selectedRegion == "Philippines") {
-                    list = list.filter { it.isPhilippines }
-                } else if (selectedRegion == "ASEAN") {
-                    list = list.filter { it.geographicTier == "sea_asean" }
-                } else if (selectedRegion == "Global") {
-                    list = list.filter { it.geographicTier == "international" }
-                }
-
-                if (cfpOnly) {
-                    list = list.filter { it.hasCfpOpen }
-                }
-
-                if (studentFriendlyOnly) {
-                    list = list.filter { it.isStudentFriendly || it.targetAudiences.contains("Students") }
-                }
-
-                conferences = list
-            } else {
-                errorMessage = result.exceptionOrNull()?.message ?: "Unable to load events"
+    val conferences = remember(allPhConferences, searchQuery, selectedCategory, selectedFormat, cfpOnly, studentFriendlyOnly) {
+        val q = searchQuery.trim().lowercase()
+        allPhConferences.filter { conf ->
+            if (!conf.isPhilippines) return@filter false
+            if (selectedCategory != null && !conf.category.equals(selectedCategory, ignoreCase = true)) return@filter false
+            if (selectedFormat != "All" && !conf.format.equals(selectedFormat, ignoreCase = true)) return@filter false
+            if (cfpOnly && !conf.hasCfpOpen) return@filter false
+            if (studentFriendlyOnly && !(conf.isStudentFriendly || conf.targetAudiences.contains("Students"))) return@filter false
+            if (q.isNotEmpty()) {
+                val matches = conf.name.lowercase().contains(q) ||
+                    conf.category.lowercase().contains(q) ||
+                    conf.locationStr.lowercase().contains(q) ||
+                    conf.organizer.lowercase().contains(q)
+                if (!matches) return@filter false
             }
-            isLoading = false
+            true
         }
     }
 
-    // Trigger load when filter criteria change
-    LaunchedEffect(selectedCategory, selectedRegion, selectedFormat, cfpOnly, studentFriendlyOnly) {
+    val loadConferences: () -> Unit = remember {
+        {
+            scope.launch {
+                isLoading = true
+                errorMessage = null
+                val result = apiService.getEvents(country = "Philippines", days = 180)
+                if (result.isSuccess) {
+                    allPhConferences = (result.getOrNull() ?: emptyList()).filter { it.isPhilippines }
+                } else {
+                    errorMessage = result.exceptionOrNull()?.message ?: "Unable to load events"
+                }
+                isLoading = false
+            }
+        }
+    }
+
+    // Load once on entry; filters & search run instantaneously in memory without re-crawling
+    LaunchedEffect(Unit) {
         loadConferences()
     }
 
@@ -133,7 +121,7 @@ fun ExploreScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
-        // Student-Friendly Welcome Banner
+        // Philippines-Only Welcome Banner
         Surface(
             color = StatusStudentFriendlyBg.copy(alpha = 0.6f),
             shape = RoundedCornerShape(12.dp),
@@ -145,17 +133,17 @@ fun ExploreScreen(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "🎓", fontSize = 20.sp)
+                Text(text = "🇵🇭", fontSize = 20.sp)
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = "Student-Friendly Tech Conferences",
+                        text = "Philippines Tech Conferences",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = StatusStudentFriendly
                     )
                     Text(
-                        text = "Conferences welcome students, learners & researchers — not for professionals only! Look for student passes & academic tracks.",
+                        text = "Strictly curated upcoming IT & CS conferences in the Philippines. Check official websites for student passes & academic tracks.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -168,10 +156,7 @@ fun ExploreScreen(
         // Search Bar
         OutlinedTextField(
             value = searchQuery,
-            onValueChange = {
-                searchQuery = it
-                loadConferences()
-            },
+            onValueChange = { searchQuery = it },
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text("Search conferences, organizers, topics...") },
             leadingIcon = {
@@ -179,10 +164,7 @@ fun ExploreScreen(
             },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = {
-                        searchQuery = ""
-                        loadConferences()
-                    }) {
+                    IconButton(onClick = { searchQuery = "" }) {
                         Text(text = "✕", fontSize = 16.sp)
                     }
                 }
@@ -193,56 +175,13 @@ fun ExploreScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Horizontal Filter Chips 1: Region & Format & CFP & Student-Friendly
+        // Horizontal Filter Chips 1: Format, CFP & Student-Friendly (Philippines-Only)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Student-Friendly Chip
-            FilterChip(
-                selected = studentFriendlyOnly,
-                onClick = {
-                    studentFriendlyOnly = !studentFriendlyOnly
-                },
-                label = { Text("🎓 Student Friendly") }
-            )
-
-            // Philippines Chip
-            FilterChip(
-                selected = selectedRegion == "Philippines",
-                onClick = {
-                    selectedRegion = if (selectedRegion == "Philippines") "All" else "Philippines"
-                },
-                label = { Text("🇵🇭 Philippines") }
-            )
-
-            // ASEAN Chip
-            FilterChip(
-                selected = selectedRegion == "ASEAN",
-                onClick = {
-                    selectedRegion = if (selectedRegion == "ASEAN") "All" else "ASEAN"
-                },
-                label = { Text("🌏 ASEAN") }
-            )
-
-            // Global Chip
-            FilterChip(
-                selected = selectedRegion == "Global",
-                onClick = {
-                    selectedRegion = if (selectedRegion == "Global") "All" else "Global"
-                },
-                label = { Text("🌐 Global") }
-            )
-
-            // CFP Open Chip
-            FilterChip(
-                selected = cfpOnly,
-                onClick = { cfpOnly = !cfpOnly },
-                label = { Text("🎯 CFP Open") }
-            )
-
             // In-Person Chip
             FilterChip(
                 selected = selectedFormat == "in_person",
@@ -268,6 +207,22 @@ fun ExploreScreen(
                     selectedFormat = if (selectedFormat == "hybrid") "All" else "hybrid"
                 },
                 label = { Text("🔀 Hybrid") }
+            )
+
+            // CFP Open Chip
+            FilterChip(
+                selected = cfpOnly,
+                onClick = { cfpOnly = !cfpOnly },
+                label = { Text("🎯 CFP Open") }
+            )
+
+            // Student-Friendly Chip
+            FilterChip(
+                selected = studentFriendlyOnly,
+                onClick = {
+                    studentFriendlyOnly = !studentFriendlyOnly
+                },
+                label = { Text("🎓 Student Friendly") }
             )
         }
 
@@ -387,18 +342,29 @@ fun ExploreScreen(
                         TextButton(onClick = {
                             searchQuery = ""
                             selectedCategory = null
-                            selectedRegion = "All"
                             selectedFormat = "All"
                             cfpOnly = false
                             studentFriendlyOnly = false
                             onCategoryReset()
-                            loadConferences()
                         }) {
                             Text("Clear All Filters")
                         }
                     }
                 }
                 else -> {
+                    val onToggleBookmark: (Conference) -> Unit = remember {
+                        { target ->
+                            scope.launch {
+                                val res = apiService.toggleBookmark(target)
+                                if (res.isSuccess) {
+                                    val isBookmarked = res.getOrDefault(false)
+                                    allPhConferences = allPhConferences.map {
+                                        if (it.id == target.id) it.copy(isBookmarked = isBookmarked) else it
+                                    }
+                                }
+                            }
+                        }
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -407,17 +373,7 @@ fun ExploreScreen(
                         items(conferences, key = { it.id }) { conf ->
                             ConferenceCard(
                                 conference = conf,
-                                onBookmarkToggle = { target ->
-                                    scope.launch {
-                                        val res = apiService.toggleBookmark(target)
-                                        if (res.isSuccess) {
-                                            val isBookmarked = res.getOrDefault(false)
-                                            conferences = conferences.map {
-                                                if (it.id == target.id) it.copy(isBookmarked = isBookmarked) else it
-                                            }
-                                        }
-                                    }
-                                }
+                                onBookmarkToggle = onToggleBookmark
                             )
                         }
                     }

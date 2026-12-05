@@ -8,11 +8,11 @@ import com.techconf.notifier.data.model.CategorySummary
 import com.techconf.notifier.data.model.Conference
 import com.techconf.notifier.data.model.MANDATORY_CATEGORIES
 import com.techconf.notifier.data.model.NotificationHistoryRecord
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -29,6 +29,7 @@ class ConferenceApiService(private val context: Context) {
         private const val TAG = "ConferenceApiService"
         private const val CONNECT_TIMEOUT_MS = 8000
         private const val READ_TIMEOUT_MS = 12000
+        private const val MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 
         @Volatile
         private var instance: ConferenceApiService? = null
@@ -38,6 +39,10 @@ class ConferenceApiService(private val context: Context) {
                 instance ?: ConferenceApiService(context.applicationContext).also { instance = it }
             }
         }
+    }
+
+    private fun isStandaloneMode(currentBase: String = baseUrl.trim()): Boolean {
+        return currentBase.isEmpty() || currentBase.equals("standalone", ignoreCase = true)
     }
 
     /**
@@ -53,7 +58,9 @@ class ConferenceApiService(private val context: Context) {
         days: Int = 180
     ): Result<List<Conference>> = withContext(Dispatchers.IO) {
         val currentBase = baseUrl.trim()
-        val isStandalone = currentBase.isEmpty() || currentBase.equals("standalone", ignoreCase = true)
+        val isStandalone = isStandaloneMode(currentBase)
+        val enforcedCountry = "Philippines"
+        val todayStr = DirectOnlineDiscoveryEngine.currentManilaDateString()
 
         var list: List<Conference> = emptyList()
 
@@ -62,9 +69,9 @@ class ConferenceApiService(private val context: Context) {
             try {
                 val queryParams = mutableListOf<String>()
                 queryParams.add("days=$days")
+                queryParams.add("country=${URLEncoder.encode(enforcedCountry, "UTF-8")}")
                 category?.let { if (it.isNotBlank()) queryParams.add("category=${URLEncoder.encode(it, "UTF-8")}") }
                 format?.let { if (it.isNotBlank()) queryParams.add("format=${URLEncoder.encode(it, "UTF-8")}") }
-                country?.let { if (it.isNotBlank()) queryParams.add("country=${URLEncoder.encode(it, "UTF-8")}") }
                 search?.let { if (it.isNotBlank()) queryParams.add("search=${URLEncoder.encode(it, "UTF-8")}") }
 
                 val urlString = "$currentBase/api/events?${queryParams.joinToString("&")}"
@@ -75,15 +82,20 @@ class ConferenceApiService(private val context: Context) {
                 val bookmarkedIds = localStore.getSavedBookmarks().map { it.id }.toSet()
 
                 for (i in 0 until eventsArray.length()) {
-                    val conf = Conference.fromJson(eventsArray.getJSONObject(i))
-                    if (bookmarkedIds.contains(conf.id)) {
-                        conf.isBookmarked = true
+                    val parsed = Conference.fromJson(eventsArray.getJSONObject(i))
+                    if (parsed.isPhilippines && DirectOnlineDiscoveryEngine.isUpcomingOrOngoing(parsed.startDate, parsed.endDate, todayStr)) {
+                        val timed = DirectOnlineDiscoveryEngine.updateConferenceTiming(parsed)
+                        serverList.add(timed.copy(isBookmarked = bookmarkedIds.contains(timed.id)))
                     }
-                    serverList.add(conf)
                 }
 
-                localStore.cacheConferences(serverList)
+                // Only overwrite local offline cache on unfiltered fetches
+                if (category.isNullOrBlank() && format.isNullOrBlank() && search.isNullOrBlank()) {
+                    localStore.cacheConferences(serverList)
+                }
                 list = serverList
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Custom backend failed: ${e.message}, falling back to Direct Wi-Fi Discovery...")
             }
@@ -94,7 +106,6 @@ class ConferenceApiService(private val context: Context) {
             try {
                 val cached = localStore.getCachedConferences()
                 if (cached.isEmpty()) {
-                    // First launch: initialize with bundled seed conferences immediately
                     val seed = localStore.getPrepackagedSeedConferences()
                     if (seed.isNotEmpty()) {
                         localStore.cacheConferences(seed)
@@ -104,12 +115,13 @@ class ConferenceApiService(private val context: Context) {
                     list = cached
                 }
 
-                // Probe direct open-source repositories over Wi-Fi
                 val directEngine = DirectOnlineDiscoveryEngine(context)
                 val liveConfs = directEngine.discoverLiveConferences()
                 if (liveConfs.isNotEmpty()) {
                     list = liveConfs
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Direct discovery encountered network error, falling back to local cache: ${e.message}")
             }
@@ -117,132 +129,157 @@ class ConferenceApiService(private val context: Context) {
 
         // 3. Fallback to local cache if offline
         if (list.isEmpty()) {
-            list = localStore.getCachedConferences()
-            if (list.isEmpty()) {
-                list = localStore.getPrepackagedSeedConferences()
+            list = localStore.getCachedConferences().ifEmpty {
+                localStore.getPrepackagedSeedConferences()
             }
         }
 
-        // 4. Apply client-side filters
+        // 4. Recompute Manila-timezone timing and enforce Philippines-only + upcoming/ongoing filters
         var filtered = list
+            .filter { it.isPhilippines && DirectOnlineDiscoveryEngine.isUpcomingOrOngoing(it.startDate, it.endDate, todayStr) }
+            .map { DirectOnlineDiscoveryEngine.updateConferenceTiming(it) }
+            .filter { it.daysUntil <= days }
+
         if (!category.isNullOrBlank()) {
             filtered = filtered.filter { it.category.equals(category, ignoreCase = true) }
         }
         if (!format.isNullOrBlank()) {
             filtered = filtered.filter { it.format.equals(format, ignoreCase = true) }
         }
-        if (!country.isNullOrBlank()) {
-            if (country.equals("philippines", ignoreCase = true)) {
-                filtered = filtered.filter { it.isPhilippines }
-            } else {
-                filtered = filtered.filter { it.country.contains(country, ignoreCase = true) }
-            }
-        }
         if (!search.isNullOrBlank()) {
             val q = search.lowercase()
             filtered = filtered.filter {
                 it.name.lowercase().contains(q) ||
-                        it.locationStr.lowercase().contains(q) ||
-                        it.category.lowercase().contains(q)
+                    it.locationStr.lowercase().contains(q) ||
+                    it.category.lowercase().contains(q)
             }
         }
 
         val bookmarkedIds = localStore.getSavedBookmarks().map { it.id }.toSet()
-        filtered.forEach { it.isBookmarked = bookmarkedIds.contains(it.id) }
+        val finalEvents = filtered.map { it.copy(isBookmarked = bookmarkedIds.contains(it.id)) }
 
-        Result.success(filtered)
+        Result.success(finalEvents)
     }
 
     /**
      * Retrieve single conference details by ID.
      */
     suspend fun getEventDetail(eventId: String): Result<Conference> = withContext(Dispatchers.IO) {
-        try {
-            val urlString = "$baseUrl/api/events/$eventId"
-            val responseString = executeGet(urlString)
-            val json = JSONObject(responseString)
-            val eventObj = json.getJSONObject("event")
-            val conf = Conference.fromJson(eventObj)
-            if (localStore.isEventBookmarked(eventId)) {
-                conf.isBookmarked = true
+        val currentBase = baseUrl.trim()
+        if (!isStandaloneMode(currentBase)) {
+            try {
+                val safeId = URLEncoder.encode(eventId, "UTF-8")
+                val urlString = "$currentBase/api/events/$safeId"
+                val responseString = executeGet(urlString)
+                val json = JSONObject(responseString)
+                val conf = Conference.fromJson(json.getJSONObject("event"))
+                if (conf.isPhilippines) {
+                    return@withContext Result.success(
+                        DirectOnlineDiscoveryEngine.updateConferenceTiming(conf)
+                            .copy(isBookmarked = localStore.isEventBookmarked(eventId))
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "getEventDetail network fallback: ${e.message}")
             }
-            Result.success(conf)
-        } catch (e: Exception) {
-            Log.e(TAG, "getEventDetail error: ${e.message}")
-            // Check offline cache or bookmarks
-            val localConf = localStore.getCachedConferences().firstOrNull { it.id == eventId }
-                ?: localStore.getSavedBookmarks().firstOrNull { it.id == eventId }
-            if (localConf != null) {
-                Result.success(localConf)
-            } else {
-                Result.failure(e)
-            }
+        }
+
+        val localConf = localStore.getCachedConferences().firstOrNull { it.id == eventId && it.isPhilippines }
+            ?: localStore.getSavedBookmarks().firstOrNull { it.id == eventId && it.isPhilippines }
+        if (localConf != null) {
+            Result.success(DirectOnlineDiscoveryEngine.updateConferenceTiming(localConf))
+        } else {
+            Result.failure(NoSuchElementException("Event not found"))
         }
     }
 
     /**
-     * Retrieve 16 IT/CS categories with event counts.
+     * Retrieve 16 IT/CS categories with upcoming Philippines event counts.
      */
     suspend fun getCategories(): Result<List<CategorySummary>> = withContext(Dispatchers.IO) {
-        try {
-            val urlString = "$baseUrl/api/categories"
-            val responseString = executeGet(urlString)
-            val json = JSONObject(responseString)
-            val arr = json.getJSONArray("categories")
-            val list = mutableListOf<CategorySummary>()
-            for (i in 0 until arr.length()) {
-                val item = arr.getJSONObject(i)
-                list.add(
-                    CategorySummary(
-                        name = item.getString("name"),
-                        count = item.optInt("count", 0)
+        val currentBase = baseUrl.trim()
+        if (!isStandaloneMode(currentBase)) {
+            try {
+                val urlString = "$currentBase/api/categories"
+                val responseString = executeGet(urlString)
+                val json = JSONObject(responseString)
+                val arr = json.getJSONArray("categories")
+                val list = mutableListOf<CategorySummary>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.getJSONObject(i)
+                    list.add(
+                        CategorySummary(
+                            name = item.getString("name"),
+                            count = item.optInt("count", 0)
+                        )
                     )
-                )
-            }
-            Result.success(list)
-        } catch (e: Exception) {
-            Log.w(TAG, "getCategories network failed, falling back to local counts: ${e.message}")
-            val cached = localStore.getCachedConferences()
-            val counts = mutableMapOf<String, Int>()
-            MANDATORY_CATEGORIES.forEach { counts[it] = 0 }
-            cached.forEach { conf ->
-                if (counts.containsKey(conf.category)) {
-                    counts[conf.category] = (counts[conf.category] ?: 0) + 1
                 }
+                return@withContext Result.success(list)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "getCategories network failed, falling back to local counts: ${e.message}")
             }
-            val summaries = MANDATORY_CATEGORIES.map {
-                CategorySummary(name = it, count = counts[it] ?: 0)
-            }
-            Result.success(summaries)
         }
+
+        val todayStr = DirectOnlineDiscoveryEngine.currentManilaDateString()
+        val cached = localStore.getCachedConferences().filter {
+            it.isPhilippines && DirectOnlineDiscoveryEngine.isUpcomingOrOngoing(it.startDate, it.endDate, todayStr)
+        }
+        val counts = mutableMapOf<String, Int>()
+        MANDATORY_CATEGORIES.forEach { counts[it] = 0 }
+        cached.forEach { conf ->
+            if (counts.containsKey(conf.category)) {
+                counts[conf.category] = (counts[conf.category] ?: 0) + 1
+            }
+        }
+        val summaries = MANDATORY_CATEGORIES.map {
+            CategorySummary(name = it, count = counts[it] ?: 0)
+        }
+        Result.success(summaries)
     }
 
     /**
      * Retrieve user bookmarks with offline fallback.
      */
     suspend fun getBookmarks(): Result<List<Conference>> = withContext(Dispatchers.IO) {
+        val currentBase = baseUrl.trim()
+        if (isStandaloneMode(currentBase)) {
+            return@withContext Result.success(
+                localStore.getSavedBookmarks().filter { it.isPhilippines }
+                    .map { DirectOnlineDiscoveryEngine.updateConferenceTiming(it) }
+            )
+        }
+
         try {
-            val urlString = "$baseUrl/api/bookmarks"
+            val urlString = "$currentBase/api/bookmarks"
             val responseString = executeGet(urlString)
             val json = JSONObject(responseString)
             val arr = json.getJSONArray("events")
             val serverList = mutableListOf<Conference>()
             for (i in 0 until arr.length()) {
                 val conf = Conference.fromJson(arr.getJSONObject(i))
-                conf.isBookmarked = true
-                serverList.add(conf)
+                if (conf.isPhilippines) {
+                    serverList.add(DirectOnlineDiscoveryEngine.updateConferenceTiming(conf).copy(isBookmarked = true))
+                }
             }
-            // Merge with local bookmarks
-            val localList = localStore.getSavedBookmarks()
-            val combinedMap = mutableMapOf<String, Conference>()
-            localList.forEach { combinedMap[it.id] = it }
+            val localList = localStore.getSavedBookmarks().filter { it.isPhilippines }
+            val combinedMap = LinkedHashMap<String, Conference>()
+            localList.forEach { combinedMap[it.id] = DirectOnlineDiscoveryEngine.updateConferenceTiming(it) }
             serverList.forEach { combinedMap[it.id] = it }
             val merged = combinedMap.values.toList()
             localStore.saveBookmarks(merged)
             Result.success(merged)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "getBookmarks network failed, using local offline bookmarks: ${e.message}")
-            Result.success(localStore.getSavedBookmarks())
+            Result.success(
+                localStore.getSavedBookmarks().filter { it.isPhilippines }
+                    .map { DirectOnlineDiscoveryEngine.updateConferenceTiming(it) }
+            )
         }
     }
 
@@ -250,13 +287,18 @@ class ConferenceApiService(private val context: Context) {
      * Toggle bookmark state for an event.
      */
     suspend fun toggleBookmark(conference: Conference): Result<Boolean> = withContext(Dispatchers.IO) {
-        // Toggle locally first for instantaneous UI update and offline guarantee
         val isNowLocalSaved = localStore.toggleLocalBookmark(conference)
-        try {
-            val urlString = "$baseUrl/api/bookmarks/${conference.id}"
-            executePost(urlString, "")
-        } catch (e: Exception) {
-            Log.w(TAG, "Server bookmark sync queued locally: ${e.message}")
+        val currentBase = baseUrl.trim()
+        if (!isStandaloneMode(currentBase)) {
+            try {
+                val safeId = URLEncoder.encode(conference.id, "UTF-8")
+                val urlString = "$currentBase/api/bookmarks/$safeId"
+                executePost(urlString, "")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Server bookmark sync queued locally: ${e.message}")
+            }
         }
         Result.success(isNowLocalSaved)
     }
@@ -266,14 +308,14 @@ class ConferenceApiService(private val context: Context) {
      */
     suspend fun triggerSync(): Result<String> = withContext(Dispatchers.IO) {
         val currentBase = baseUrl.trim()
-        val isStandalone = currentBase.isEmpty() || currentBase.equals("standalone", ignoreCase = true)
-
-        if (!isStandalone) {
+        if (!isStandaloneMode(currentBase)) {
             try {
                 val urlString = "$currentBase/api/sync"
                 val response = executePost(urlString, "")
                 val json = JSONObject(response)
                 return@withContext Result.success(json.optString("message", "Discovery run completed"))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Backend sync failed: ${e.message}, falling back to Direct Wi-Fi discovery...")
             }
@@ -282,7 +324,9 @@ class ConferenceApiService(private val context: Context) {
         try {
             val directEngine = DirectOnlineDiscoveryEngine(context)
             val updated = directEngine.discoverLiveConferences()
-            Result.success("Direct Wi-Fi discovery synced ${updated.size} conferences successfully")
+            Result.success("Direct Wi-Fi discovery synced ${updated.size} PH conferences successfully")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "triggerSync failed: ${e.message}")
             Result.failure(e)
@@ -293,8 +337,13 @@ class ConferenceApiService(private val context: Context) {
      * Fetch recent notification records.
      */
     suspend fun getNotifications(): Result<List<NotificationHistoryRecord>> = withContext(Dispatchers.IO) {
+        val currentBase = baseUrl.trim()
+        if (isStandaloneMode(currentBase)) {
+            return@withContext Result.success(emptyList())
+        }
+
         try {
-            val urlString = "$baseUrl/api/notifications"
+            val urlString = "$currentBase/api/notifications"
             val responseString = executeGet(urlString)
             val json = JSONObject(responseString)
             val arr = json.getJSONArray("notifications")
@@ -313,28 +362,54 @@ class ConferenceApiService(private val context: Context) {
                 )
             }
             Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "getNotifications network failed: ${e.message}")
             Result.failure(e)
         }
     }
 
+    private fun readBoundedStream(conn: HttpURLConnection): String {
+        val responseCode = conn.responseCode
+        val stream = if (responseCode in 200..299) conn.inputStream else conn.errorStream
+        val body = if (stream != null) {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            stream.use { s ->
+                while (true) {
+                    val read = s.read(buf)
+                    if (read == -1) break
+                    total += read
+                    if (total > MAX_RESPONSE_BYTES) {
+                        throw RuntimeException("Response exceeded $MAX_RESPONSE_BYTES bytes")
+                    }
+                    out.write(buf, 0, read)
+                }
+            }
+            out.toString("UTF-8")
+        } else ""
+
+        if (responseCode in 200..299) {
+            return body
+        }
+        throw RuntimeException("HTTP $responseCode: $body")
+    }
+
     // HTTP Helper GET
     private fun executeGet(urlString: String): String {
         val url = URL(urlString)
         val conn = url.openConnection() as HttpURLConnection
-        conn.requestMethod = "GET"
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("User-Agent", "TechConfNotifier-Android/1.0")
-
-        val responseCode = conn.responseCode
-        if (responseCode in 200..299) {
-            return conn.inputStream.bufferedReader().use(BufferedReader::readText)
-        } else {
-            val errorText = conn.errorStream?.bufferedReader()?.use(BufferedReader::readText) ?: ""
-            throw RuntimeException("HTTP $responseCode: $errorText")
+        return try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("User-Agent", "TechConfNotifier-Android/2.0")
+            readBoundedStream(conn)
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -342,24 +417,21 @@ class ConferenceApiService(private val context: Context) {
     private fun executePost(urlString: String, payload: String): String {
         val url = URL(urlString)
         val conn = url.openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("User-Agent", "TechConfNotifier-Android/1.0")
-        conn.doOutput = true
+        return try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("User-Agent", "TechConfNotifier-Android/2.0")
+            conn.doOutput = true
 
-        if (payload.isNotEmpty()) {
-            conn.outputStream.bufferedWriter().use { it.write(payload) }
-        }
-
-        val responseCode = conn.responseCode
-        if (responseCode in 200..299) {
-            return conn.inputStream.bufferedReader().use(BufferedReader::readText)
-        } else {
-            val errorText = conn.errorStream?.bufferedReader()?.use(BufferedReader::readText) ?: ""
-            throw RuntimeException("HTTP $responseCode: $errorText")
+            if (payload.isNotEmpty()) {
+                conn.outputStream.bufferedWriter().use { it.write(payload) }
+            }
+            readBoundedStream(conn)
+        } finally {
+            conn.disconnect()
         }
     }
 }

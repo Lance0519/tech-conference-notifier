@@ -1,5 +1,7 @@
 package com.techconf.notifier
 
+import com.techconf.notifier.data.engine.DirectOnlineDiscoveryEngine
+import com.techconf.notifier.data.model.AlertSettings
 import com.techconf.notifier.data.model.Conference
 import com.techconf.notifier.data.model.MANDATORY_CATEGORIES
 import org.json.JSONObject
@@ -93,5 +95,41 @@ class ConferenceModelTest {
         assertTrue(parsed.isStudentFriendly)
         assertEquals("Open to Students & Professionals (Student-Friendly)", parsed.eligibility)
         assertTrue(parsed.targetAudiences.contains("Students"))
+    }
+
+    @Test
+    fun testPhilippinesLocationAndUpcomingFilters() {
+        assertTrue(DirectOnlineDiscoveryEngine.isPhilippinesLocation("Philippines", "Manila"))
+        assertTrue(DirectOnlineDiscoveryEngine.isPhilippinesLocation(null, "Pasay City"))
+        assertTrue(DirectOnlineDiscoveryEngine.isPhilippinesLocation("Not announced", "Cebu", null, "PH"))
+        // Reject ambiguous city names and non-PH countries
+        assertFalse(DirectOnlineDiscoveryEngine.isPhilippinesLocation("USA", "Manila"))
+        assertFalse(DirectOnlineDiscoveryEngine.isPhilippinesLocation("Singapore", "Singapore"))
+        assertFalse(DirectOnlineDiscoveryEngine.isPhilippinesLocation("Not announced", "Los Angeles"))
+        assertFalse(DirectOnlineDiscoveryEngine.isPhilippinesLocation("Not announced", "Tokyo"))
+
+        // Upcoming and ongoing date checks
+        assertTrue(DirectOnlineDiscoveryEngine.isUpcomingOrOngoing("2026-12-08", "2026-12-09", "2026-12-05"))
+        assertTrue(DirectOnlineDiscoveryEngine.isUpcomingOrOngoing("2026-12-03", "2026-12-06", "2026-12-05"))
+        assertFalse(DirectOnlineDiscoveryEngine.isUpcomingOrOngoing("2026-11-21", "2026-11-22", "2026-12-05"))
+
+        // inferCategory must not match "ai" inside "Not available"
+        assertEquals("Software Engineering", DirectOnlineDiscoveryEngine.inferCategory("Dev Meetup"))
+        assertEquals("Cybersecurity", DirectOnlineDiscoveryEngine.inferCategory("PhilSec Cyber Summit"))
+        assertEquals("Artificial Intelligence and Machine Learning", DirectOnlineDiscoveryEngine.inferCategory("AI Summit Manila"))
+
+        // Ongoing badge check
+        val ongoingConf = Conference(
+            id = "ongoing_1",
+            name = "Ongoing Hackathon",
+            startDate = "2026-12-01",
+            endDate = "2026-12-10",
+            daysUntil = -4,
+            statusLabel = "Happening Now (Ongoing)"
+        )
+        assertEquals("Ongoing", ongoingConf.displayCountdownBadge)
+
+        // AlertSettings defaults to Philippines-only
+        assertTrue(AlertSettings().localPhOnly)
     }
 }

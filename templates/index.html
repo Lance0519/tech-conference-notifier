@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Tech Conferences & Conventions Notifier</title>
+    <title>🇵🇭 PH TechConf Alert — Philippines Tech Conferences</title>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <link rel="apple-touch-icon" href="/static/icon-192.png">
     <link rel="manifest" href="/static/manifest.json">
@@ -445,7 +445,7 @@
         <div class="header-top">
             <div class="logo">
                 <img src="/static/logo.jpg" alt="Logo" class="header-logo-img">
-                <span>TechConf Alert</span>
+                <span>🇵🇭 PH TechConf Alert</span>
             </div>
             <div style="display:flex; gap:8px; align-items:center;">
                 <a href="/download/apk" class="apk-download-btn" title="Download Standalone Android APK">
@@ -465,11 +465,11 @@
         </div>
 
         <div class="chips-scroll" id="filterChips">
-            <div class="chip active" onclick="setFilter('all', this)">All Events</div>
-            <div class="chip" onclick="setFilter('student', this)">🎓 Student Friendly</div>
-            <div class="chip ph-chip" onclick="setFilter('ph', this)">🇵🇭 Philippines</div>
-            <div class="chip" onclick="setFilter('virtual', this)">🌐 Online / Hybrid</div>
+            <div class="chip ph-chip active" onclick="setFilter('all', this)">🇵🇭 All PH Events</div>
+            <div class="chip" onclick="setFilter('in_person', this)">🏢 In-Person</div>
+            <div class="chip" onclick="setFilter('virtual', this)">🌐 Hybrid / Online</div>
             <div class="chip" onclick="setFilter('free', this)">🎟️ Free Admission</div>
+            <div class="chip" onclick="setFilter('student', this)">🎓 Student Friendly</div>
         </div>
     </header>
 
@@ -478,10 +478,10 @@
         <!-- Tab 1: Explore Feed -->
         <section id="tabExplore">
             <div style="background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.3); border-radius:12px; padding:12px 14px; margin-bottom:14px; display:flex; align-items:center; gap:10px;">
-                <span style="font-size:22px;">🎓</span>
+                <span style="font-size:22px;">🇵🇭</span>
                 <div>
-                    <div style="font-weight:700; font-size:13px; color:#10b981;">Student-Friendly Tech Conferences</div>
-                    <div style="font-size:12px; color:var(--text-muted); line-height:1.4;">All listed conferences welcome students, learners, and researchers &mdash; not for professionals only! Look out for student passes, academic tracks, and volunteer perks.</div>
+                    <div style="font-weight:700; font-size:13px; color:#10b981;">Philippines-Only Upcoming Tech Conferences</div>
+                    <div style="font-size:12px; color:var(--text-muted); line-height:1.4;">Strictly curated for upcoming IT, CS, and tech conferences held across the Philippines. Check official websites for student passes and academic tracks.</div>
                 </div>
             </div>
             <div class="section-title">
@@ -531,9 +531,9 @@
                 </div>
                 <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap;">
                     <a href="/download/apk" class="btn-action btn-primary" style="flex:1; text-align:center; padding:10px 14px; border-radius:10px; font-weight:600; text-decoration:none; display:inline-block;">
-                        📥 Download TechConfNotifier.apk (v1.1.0)
+                        📥 Download TechConfNotifier.apk (v1.2.0)
                     </a>
-                    <a href="https://github.com/Lance0519/tech-conference-notifier/releases/download/v1.1.0/TechConfNotifier.apk" target="_blank" rel="noopener noreferrer" class="btn-action btn-secondary" style="padding:10px 14px; border-radius:10px; font-weight:600; text-decoration:none; display:inline-block;">
+                    <a href="https://github.com/Lance0519/tech-conference-notifier/releases/download/v1.2.0/TechConfNotifier.apk" target="_blank" rel="noopener noreferrer" class="btn-action btn-secondary" style="padding:10px 14px; border-radius:10px; font-weight:600; text-decoration:none; display:inline-block;">
                         GitHub Release
                     </a>
                 </div>
@@ -580,9 +580,9 @@
 
         async function fetchEvents() {
             try {
-                const res = await fetch('/api/events?days=180');
+                const res = await fetch('/api/events?days=180&country=Philippines');
                 const data = await res.json();
-                allEvents = data.events || [];
+                allEvents = (data.events || []).filter(e => e.is_philippines);
                 renderEvents();
                 loadCategories();
             } catch (err) {
@@ -601,6 +601,8 @@
             const query = document.getElementById('searchInput').value.toLowerCase().trim();
 
             let filtered = allEvents.filter(e => {
+                if (!e.is_philippines) return false;
+
                 // Search query
                 if (query) {
                     const haystack = `${e.name} ${e.category} ${e.city} ${e.country} ${e.description}`.toLowerCase();
@@ -611,8 +613,8 @@
                 if (currentCategory && e.category !== currentCategory) return false;
 
                 // Chip filter
+                if (currentFilter === 'in_person') return e.format === 'in_person';
                 if (currentFilter === 'student') return e.is_student_friendly || (e.target_audiences && e.target_audiences.includes('Students'));
-                if (currentFilter === 'ph') return e.is_philippines;
                 if (currentFilter === 'virtual') return e.is_online;
                 if (currentFilter === 'free') return e.is_free;
 
@@ -622,75 +624,124 @@
             document.getElementById('eventsCount').innerText = `${filtered.length} Upcoming Conferences`;
 
             if (filtered.length === 0) {
-                feed.innerHTML = `
-                    <div class="empty-state">
-                        <div class="empty-icon">🔍</div>
-                        <p>No conferences found matching filters.<br>Try tapping "All Events".</p>
-                    </div>
-                `;
+                feed.replaceChildren(createEmptyState('🔍', 'No conferences found matching filters. Try tapping "All PH Events".'));
                 return;
             }
 
-            feed.innerHTML = filtered.map(c => {
-                const tagColor = getCategoryColor(c.category);
-                const starFilled = c.is_bookmarked ? '⭐' : '☆';
-                const starClass = c.is_bookmarked ? 'saved' : '';
-                const flag = c.is_philippines ? '🇵🇭 ' : '';
+            const frag = document.createDocumentFragment();
+            filtered.forEach(c => frag.appendChild(buildEventCard(c, true)));
+            feed.replaceChildren(frag);
+        }
 
-                return `
-                <div class="event-card">
-                    <div class="card-top">
-                        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                            <span class="category-tag" style="background:${tagColor}22; color:${tagColor}; border:1px solid ${tagColor}44;">
-                                ${c.category}
-                            </span>
-                            <span class="category-tag" style="background:rgba(16,185,129,0.15); color:#10b981; border:1px solid rgba(16,185,129,0.35);">
-                                🎓 Student Friendly
-                            </span>
-                        </div>
-                        <button class="bookmark-btn ${starClass}" onclick="toggleBookmark('${c.id}', this)" title="Bookmark">
-                            ${starFilled}
-                        </button>
-                    </div>
+        function isSafeHttpUrl(url) {
+            try {
+                const parsed = new URL(String(url || ''));
+                return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+            } catch (_) {
+                return false;
+            }
+        }
 
-                    <div class="event-title">${c.name}</div>
+        function createEl(tag, className, text) {
+            const el = document.createElement(tag);
+            if (className) el.className = className;
+            if (text !== undefined && text !== null) el.textContent = String(text);
+            return el;
+        }
 
-                    <div class="event-meta">
-                        <div class="meta-row">
-                            <span>📅</span>
-                            <span><strong>${c.formatted_date}</strong></span>
-                        </div>
-                        <div class="meta-row">
-                            <span>📍</span>
-                            <span>${flag}${c.location_str}</span>
-                        </div>
-                        <div class="meta-row" style="color:#10b981;">
-                            <span>🎓</span>
-                            <span><strong>Eligibility:</strong> Student-Friendly (Open to Students & Pros)</span>
-                        </div>
-                        ${c.fee_amount && c.fee_amount !== 'Not announced' ? `
-                        <div class="meta-row">
-                            <span>🎟️</span>
-                            <span>${c.fee_amount}</span>
-                        </div>` : ''}
-                    </div>
+        function createEmptyState(icon, msg) {
+            const wrap = createEl('div', 'empty-state');
+            wrap.appendChild(createEl('div', 'empty-icon', icon));
+            wrap.appendChild(createEl('p', '', msg));
+            return wrap;
+        }
 
-                    <div class="urgency-badge">
-                        <span>⏰</span>
-                        <span>${c.status_label}</span>
-                    </div>
+        function buildEventCard(c, showBookmarkBtn) {
+            const tagColor = getCategoryColor(c.category || '');
+            const card = createEl('div', 'event-card');
 
-                    <div class="card-actions">
-                        <a href="${c.url}" target="_blank" rel="noopener noreferrer" class="btn-action btn-primary">
-                            Open Official Site &rarr;
-                        </a>
-                        <a href="/api/calendar/${c.id}.ics" download class="btn-action btn-secondary" title="Save to Mobile Calendar">
-                            📅 Calendar
-                        </a>
-                    </div>
-                </div>
-                `;
-            }).join('');
+            const cardTop = createEl('div', 'card-top');
+            const tagsWrap = document.createElement('div');
+            tagsWrap.style.cssText = 'display:flex; gap:6px; flex-wrap:wrap; align-items:center;';
+
+            const catTag = createEl('span', 'category-tag', c.category || 'Information Technology');
+            catTag.style.cssText = `background:${tagColor}22; color:${tagColor}; border:1px solid ${tagColor}44;`;
+            tagsWrap.appendChild(catTag);
+
+            if (c.is_student_friendly) {
+                const stuTag = createEl('span', 'category-tag', '🎓 Student Friendly');
+                stuTag.style.cssText = 'background:rgba(16,185,129,0.15); color:#10b981; border:1px solid rgba(16,185,129,0.35);';
+                tagsWrap.appendChild(stuTag);
+            }
+            cardTop.appendChild(tagsWrap);
+
+            if (showBookmarkBtn) {
+                const bmBtn = createEl('button', `bookmark-btn ${c.is_bookmarked ? 'saved' : ''}`, c.is_bookmarked ? '⭐' : '☆');
+                bmBtn.title = 'Bookmark';
+                bmBtn.addEventListener('click', () => toggleBookmark(c.id, bmBtn));
+                cardTop.appendChild(bmBtn);
+            }
+            card.appendChild(cardTop);
+
+            card.appendChild(createEl('div', 'event-title', c.name));
+
+            const meta = createEl('div', 'event-meta');
+            const dateRow = createEl('div', 'meta-row');
+            dateRow.appendChild(createEl('span', '', '📅'));
+            const dateStrong = document.createElement('strong');
+            dateStrong.textContent = c.formatted_date || c.start_date || '';
+            const dateSpan = document.createElement('span');
+            dateSpan.appendChild(dateStrong);
+            dateRow.appendChild(dateSpan);
+            meta.appendChild(dateRow);
+
+            const locRow = createEl('div', 'meta-row');
+            locRow.appendChild(createEl('span', '', '📍'));
+            locRow.appendChild(createEl('span', '', `${c.is_philippines ? '🇵🇭 ' : ''}${c.location_str || ''}`));
+            meta.appendChild(locRow);
+
+            const eligRow = createEl('div', 'meta-row');
+            eligRow.style.color = '#10b981';
+            eligRow.appendChild(createEl('span', '', '🎓'));
+            const eligSpan = document.createElement('span');
+            const eligStrong = document.createElement('strong');
+            eligStrong.textContent = 'Eligibility: ';
+            eligSpan.appendChild(eligStrong);
+            eligSpan.appendChild(document.createTextNode(c.eligibility || 'Open to Students & Pros'));
+            eligRow.appendChild(eligSpan);
+            meta.appendChild(eligRow);
+
+            if (c.fee_amount && c.fee_amount !== 'Not announced') {
+                const feeRow = createEl('div', 'meta-row');
+                feeRow.appendChild(createEl('span', '', '🎟️'));
+                feeRow.appendChild(createEl('span', '', c.fee_amount));
+                meta.appendChild(feeRow);
+            }
+            card.appendChild(meta);
+
+            if (c.status_label) {
+                const badge = createEl('div', 'urgency-badge');
+                badge.appendChild(createEl('span', '', '⏰'));
+                badge.appendChild(createEl('span', '', c.status_label));
+                card.appendChild(badge);
+            }
+
+            const actions = createEl('div', 'card-actions');
+            const siteLink = createEl('a', 'btn-action btn-primary', 'Open Official Site →');
+            siteLink.href = isSafeHttpUrl(c.url) ? c.url : '#';
+            siteLink.target = '_blank';
+            siteLink.rel = 'noopener noreferrer';
+            actions.appendChild(siteLink);
+
+            const safeId = encodeURIComponent(String(c.id || ''));
+            const calLink = createEl('a', 'btn-action btn-secondary', '📅 Calendar');
+            calLink.href = `/api/calendar/${safeId}.ics`;
+            calLink.setAttribute('download', '');
+            calLink.title = 'Save to Mobile Calendar';
+            actions.appendChild(calLink);
+
+            card.appendChild(actions);
+            return card;
         }
 
         async function toggleBookmark(id, btn) {
@@ -755,12 +806,15 @@
                 const res = await fetch('/api/categories');
                 const data = await res.json();
                 const grid = document.getElementById('categoryGrid');
-                grid.innerHTML = data.categories.map(c => `
-                    <div class="category-card" onclick="filterByCategory('${c.name}')">
-                        <div class="category-card-name">${c.name}</div>
-                        <div class="category-card-count">${c.count} ${c.count === 1 ? 'event' : 'events'}</div>
-                    </div>
-                `).join('');
+                const frag = document.createDocumentFragment();
+                (data.categories || []).forEach(c => {
+                    const card = createEl('div', 'category-card');
+                    card.addEventListener('click', () => filterByCategory(c.name));
+                    card.appendChild(createEl('div', 'category-card-name', c.name));
+                    card.appendChild(createEl('div', 'category-card-count', `${c.count} ${c.count === 1 ? 'event' : 'events'}`));
+                    frag.appendChild(card);
+                });
+                grid.replaceChildren(frag);
             } catch (e) {
                 console.error(e);
             }
@@ -777,34 +831,14 @@
             try {
                 const res = await fetch('/api/bookmarks');
                 const data = await res.json();
-                if (data.events.length === 0) {
-                    feed.innerHTML = `
-                        <div class="empty-state">
-                            <div class="empty-icon">⭐</div>
-                            <p>No saved conferences yet.<br>Tap the star icon on any conference card to save it offline!</p>
-                        </div>
-                    `;
+                const events = data.events || [];
+                if (events.length === 0) {
+                    feed.replaceChildren(createEmptyState('⭐', 'No saved conferences yet. Tap the star icon on any conference card to save it offline!'));
                     return;
                 }
-                feed.innerHTML = data.events.map(c => `
-                    <div class="event-card">
-                        <div class="card-top" style="margin-bottom:8px;">
-                            <span class="category-tag" style="background:rgba(16,185,129,0.15); color:#10b981; border:1px solid rgba(16,185,129,0.35);">
-                                🎓 Student Friendly
-                            </span>
-                        </div>
-                        <div class="event-title">${c.name}</div>
-                        <div class="event-meta">
-                            <div>📅 <strong>${c.formatted_date}</strong></div>
-                            <div>📍 ${c.location_str}</div>
-                            <div style="color:#10b981;">🎓 <strong>Eligibility:</strong> Student-Friendly • Open to Students & Pros</div>
-                        </div>
-                        <div class="card-actions">
-                            <a href="${c.url}" target="_blank" rel="noopener noreferrer" class="btn-action btn-primary">Open Website</a>
-                            <a href="/api/calendar/${c.id}.ics" download class="btn-action btn-secondary">📅 Calendar</a>
-                        </div>
-                    </div>
-                `).join('');
+                const frag = document.createDocumentFragment();
+                events.forEach(c => frag.appendChild(buildEventCard(c, false)));
+                feed.replaceChildren(frag);
             } catch (e) {
                 console.error(e);
             }
@@ -815,23 +849,24 @@
             try {
                 const res = await fetch('/api/notifications');
                 const data = await res.json();
-                if (data.notifications.length === 0) {
-                    feed.innerHTML = `
-                        <div class="empty-state">
-                            <div class="empty-icon">🔔</div>
-                            <p>No alerts logged yet.<br>Alerts will appear here when discoveries and reminders trigger.</p>
-                        </div>
-                    `;
+                const notifs = data.notifications || [];
+                if (notifs.length === 0) {
+                    feed.replaceChildren(createEmptyState('🔔', 'No alerts logged yet. Alerts will appear here when discoveries and reminders trigger.'));
                     return;
                 }
-                feed.innerHTML = data.notifications.map(n => `
-                    <div class="event-card" style="padding:12px;">
-                        <div style="font-weight:700; font-size:14px; color:var(--accent);">🔔 ${n.trigger_type.toUpperCase()}</div>
-                        <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">
-                            Channel: <strong>${n.channel}</strong> &bull; ${new Date(n.sent_at).toLocaleString()}
-                        </div>
-                    </div>
-                `).join('');
+                const frag = document.createDocumentFragment();
+                notifs.forEach(n => {
+                    const card = createEl('div', 'event-card');
+                    card.style.padding = '12px';
+                    const title = createEl('div', '', `🔔 ${String(n.trigger_type || '').toUpperCase()}`);
+                    title.style.cssText = 'font-weight:700; font-size:14px; color:var(--accent);';
+                    const meta = createEl('div', '', `Channel: ${n.channel || ''} • ${new Date(n.sent_at).toLocaleString()}`);
+                    meta.style.cssText = 'font-size:12px; color:var(--text-muted); margin-top:4px;';
+                    card.appendChild(title);
+                    card.appendChild(meta);
+                    frag.appendChild(card);
+                });
+                feed.replaceChildren(frag);
             } catch (e) {
                 console.error(e);
             }

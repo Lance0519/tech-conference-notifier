@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+from dataclasses import replace
 from datetime import datetime, date
 from pathlib import Path
 from typing import List, Optional
@@ -57,9 +58,12 @@ def format_table(headers: List[str], rows: List[List[str]], max_col_widths: Opti
                 widths[i] = max_col_widths[i]
 
     def truncate_cell(val: str, max_w: int) -> str:
-        if len(val) <= max_w:
-            return val
-        return val[: max_w - 3] + "..."
+        s = str(val)
+        if len(s) <= max_w:
+            return s
+        if max_w <= 3:
+            return s[:max_w]
+        return s[: max_w - 3] + "..."
 
     # Create horizontal border
     sep = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
@@ -90,12 +94,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     """Run discovery and notifications once."""
     config = AppConfig.load(args.config) if args.config else AppConfig.load()
     if args.days:
-        config.days_lookahead = args.days
+        config = replace(config, days_lookahead=args.days)
 
     print("\n" + "=" * 72)
     print("  RUNNING CONFERENCE DISCOVERY & NOTIFICATION PIPELINE")
     print("=" * 72)
     print(f"  Lookahead Days:     {config.days_lookahead} days")
+    print(f"  Country Filter:     {', '.join(config.country_filter) or 'All'}")
     print(f"  Include Academic:   {config.include_academic}")
     print(f"  Config File:        {args.config or 'config.yaml'}")
     print("-" * 72)
@@ -146,7 +151,7 @@ def cmd_daemon(args: argparse.Namespace) -> int:
     """Run continuous background scheduler daemon."""
     config = AppConfig.load(args.config) if args.config else AppConfig.load()
     if args.reminder_time:
-        config.schedule.run_at_time = args.reminder_time
+        config = replace(config, schedule=replace(config.schedule, run_at_time=args.reminder_time))
 
     scheduler = ConferenceScheduler(config=config)
     if args.interval:
@@ -301,12 +306,13 @@ def cmd_list(args: argparse.Namespace) -> int:
     config = AppConfig.load(args.config) if args.config else AppConfig.load()
     db = Database.get_instance()
 
-    days = args.days or config.days_lookahead
+    days = args.days if args.days is not None else config.days_lookahead
     category = args.category
     format_filter = args.format
-    country = "Philippines" if args.ph_only else args.country
+    engine = DiscoveryEngine(config=config)
+    country = "Philippines" if (args.ph_only or engine._is_ph_only_mode()) else (args.country or "Philippines")
     search = args.search
-    limit = args.limit or 30
+    limit = args.limit if args.limit is not None else 30
 
     events = db.get_upcoming_events(
         days_lookahead=days,
@@ -317,13 +323,11 @@ def cmd_list(args: argparse.Namespace) -> int:
     )
 
     if not events:
-        # Check if database has any events at all
-        all_events = db.get_upcoming_events(days_lookahead=365)
+        # Check if database has any events matching the active country
+        all_events = db.get_upcoming_events(days_lookahead=365, country=country)
         if not all_events:
-            print("\nDatabase is currently empty. Running an initial discovery pass...")
-            engine = DiscoveryEngine(config=config)
+            print("\nDatabase has no upcoming Philippine events. Running an initial discovery pass...")
             events = engine.run_discovery()
-            # Re-apply filters
             events = db.get_upcoming_events(
                 days_lookahead=days,
                 category=category,
@@ -341,7 +345,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     if format_filter and format_filter != "all":
         filter_desc.append(f"Format: {format_filter}")
     if country:
-        filter_desc.append(f"Country: {country}")
+        filter_desc.append("Country: Philippines (PH-Only)")
     if search:
         filter_desc.append(f"Search: '{search}'")
     filter_desc.append(f"Lookahead: {days} days")
@@ -370,7 +374,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
         cfp_str = "-"
         if conf.cfp_deadline:
-            days_cfp = (conf.cfp_deadline - date.today()).days
+            days_cfp = (conf.cfp_deadline - datetime.now(MANILA_TZ).date()).days
             cfp_str = f"{conf.cfp_deadline.strftime('%b %d')} ({days_cfp}d)" if days_cfp >= 0 else "Closed"
 
         flag = " [PH]" if conf.is_philippines else ""
@@ -497,13 +501,13 @@ Examples:
 
     # Command: list
     p_list = subparsers.add_parser("list", help="Display upcoming conferences in formatted CLI table")
-    p_list.add_argument("--days", "-d", type=int, default=60, help="Lookahead window in days (default: 60)")
+    p_list.add_argument("--days", "-d", type=int, default=None, help="Lookahead window in days (default: config.yaml)")
     p_list.add_argument("--category", "-C", type=str, default=None, help="Filter by IT/CS category")
     p_list.add_argument("--format", "-f", type=str, choices=["all", "in_person", "virtual", "hybrid"], default="all", help="Filter by format")
     p_list.add_argument("--country", type=str, default=None, help="Filter by country")
     p_list.add_argument("--ph-only", action="store_true", help="Shortcut to show only Philippine conferences")
     p_list.add_argument("--search", "-s", type=str, default=None, help="Search query string")
-    p_list.add_argument("--limit", "-l", type=int, default=25, help="Maximum number of rows to display (default: 25)")
+    p_list.add_argument("--limit", "-l", type=int, default=None, help="Maximum number of rows to display (default: 30)")
 
     # Command: verify-urls
     p_verify = subparsers.add_parser("verify-urls", help="Verify that all conference websites and registration links are legitimate and openable")

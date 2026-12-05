@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import List, Dict, Any, Optional
 
 from tech_conf_notifier.config import AppConfig
 from tech_conf_notifier.database import Database
 from tech_conf_notifier.fetchers import (
-    ConfsTechFetcher, CCFDeadlinesFetcher, CustomJsonFetcher, RegionalPHFetcher
+    ConfsTechFetcher, CCFDeadlinesFetcher, CustomJsonFetcher, RegionalPHFetcher, PhilippinesLiveFetcher
 )
 from tech_conf_notifier.models import Conference, MANILA_TZ
 from tech_conf_notifier.notifiers import (
     DesktopToastNotifier, DiscordNotifier, TelegramNotifier, EmailNotifier, DigestNotifier
 )
-from tech_conf_notifier.verification import EventVerifier
+from tech_conf_notifier.verification import EventVerifier, is_safe_public_http_url
 
 logger = logging.getLogger("tech_conf_notifier.engine")
 
@@ -27,13 +28,65 @@ class DiscoveryEngine:
     def __init__(self, config: Optional[AppConfig] = None, db_path: str = "tech_conferences.db"):
         self.config = config or AppConfig.load()
         self.db = Database.get_instance(db_path)
+        ph_only = self._is_ph_only_mode()
         self.fetchers = [
+            PhilippinesLiveFetcher(cache_ttl_hours=self.config.cache_ttl_hours),
             RegionalPHFetcher(),
-            ConfsTechFetcher(cache_ttl_hours=self.config.cache_ttl_hours),
-            CCFDeadlinesFetcher(cache_ttl_hours=self.config.cache_ttl_hours),
-            CustomJsonFetcher(json_path=self.config.custom_conferences_file)
+            ConfsTechFetcher(cache_ttl_hours=self.config.cache_ttl_hours, ph_only=ph_only),
+            CustomJsonFetcher(json_path=self.config.custom_conferences_file),
         ]
+        if self.config.include_academic:
+            self.fetchers.append(CCFDeadlinesFetcher(cache_ttl_hours=self.config.cache_ttl_hours))
         self._init_notifiers()
+
+    def _normalized_country_targets(self) -> List[str]:
+        raw = self.config.country_filter
+        if isinstance(raw, str):
+            raw_list = [raw]
+        else:
+            raw_list = list(raw or [])
+        return [str(c).strip().lower() for c in raw_list if str(c).strip()]
+
+    def _is_ph_only_mode(self) -> bool:
+        """Return True when country_filter restricts discovery exclusively to the Philippines."""
+        targets = self._normalized_country_targets()
+        return bool(targets) and all(t in ("philippines", "ph", "phl") for t in targets)
+
+    def _matches_config_filters(self, conf: Conference, today: date) -> bool:
+        """Apply config-level country, format, keyword, and minimum-notice filters."""
+        targets = self._normalized_country_targets()
+        if targets:
+            if self._is_ph_only_mode():
+                if not conf.is_philippines:
+                    return False
+            else:
+                conf_country = (conf.country or "").strip().lower()
+                matched = any(
+                    (t in ("philippines", "ph", "phl") and conf.is_philippines) or (t == conf_country)
+                    for t in targets
+                )
+                if not matched:
+                    return False
+
+        fmt_filter = (self.config.format_filter or "all").strip().lower()
+        if fmt_filter not in ("", "all"):
+            if fmt_filter == "online":
+                if not conf.is_online:
+                    return False
+            elif conf.format != fmt_filter:
+                return False
+
+        cleaned_keywords = [str(kw).strip().lower() for kw in (self.config.keywords or []) if str(kw).strip()]
+        if cleaned_keywords:
+            haystack = f"{conf.name} {conf.description} {conf.category}".lower()
+            if not any(kw in haystack for kw in cleaned_keywords):
+                return False
+
+        if self.config.min_days_notice > 0:
+            if (conf.start_date - today).days < self.config.min_days_notice:
+                return False
+
+        return True
 
     def _init_notifiers(self):
         self.notifiers = []
@@ -93,18 +146,26 @@ class DiscoveryEngine:
             except Exception as e:
                 logger.error(f"Error in fetcher {fetcher.name}: {e}")
 
-        # Deduplication and clustering
+        # Apply strict config filters, sanitize, and deduplicate
         clustered_events: List[Conference] = []
         for candidate in raw_events:
             candidate = EventVerifier.sanitize_sentinels(candidate)
+            if not self._matches_config_filters(candidate, today):
+                continue
             matched = False
-            for existing in clustered_events:
+            for idx, existing in enumerate(clustered_events):
                 if EventVerifier.are_duplicates(existing, candidate):
-                    EventVerifier.merge_events(existing, candidate)
+                    clustered_events[idx] = EventVerifier.merge_events(existing, candidate)
                     matched = True
                     break
             if not matched:
                 clustered_events.append(candidate)
+
+        # Purge stale international events from SQLite when operating in Philippines-only mode
+        if self._is_ph_only_mode():
+            purged = self.db.purge_non_philippines_events()
+            if purged:
+                logger.info(f"Purged {purged} non-Philippines events from database")
 
         # Sort: Philippines first, then chronologically by start date
         def sort_key(c: Conference):
@@ -126,26 +187,33 @@ class DiscoveryEngine:
         and generates digest files.
         """
         conferences = self.run_discovery()
-        conferences = [c for c in conferences if c.verification_status != "dead_link"]
+        dead_ids = self.db.get_dead_link_event_ids()
+        conferences = [
+            c for c in conferences
+            if c.verification_status != "dead_link" and c.id not in dead_ids
+        ]
+        if self._is_ph_only_mode():
+            conferences = [c for c in conferences if c.is_philippines]
         today = datetime.now(MANILA_TZ).date()
 
-        alerts_to_send: List[Conference] = []
+        pending_triggers: List[tuple[Conference, str]] = []
+        milestones = sorted(set(self.config.remind_days_before or [7, 1]), reverse=True)
+        if 0 not in milestones:
+            milestones.append(0)
 
         for conf in conferences:
             # Trigger 1: Newly discovered event
             if not self.db.is_notified(conf.id, "initial", "global"):
-                alerts_to_send.append(conf)
-                self.db.record_notification(conf.id, "initial", "global", "success")
+                pending_triggers.append((conf, "initial"))
                 continue
 
-            # Trigger 2: Milestone reminders (e.g. 7, 3, 1, 0 days before start)
+            # Trigger 2: Milestone reminders
             d_until = conf.days_until
-            for milestone in [7, 3, 1, 0]:
+            for milestone in milestones:
                 if d_until == milestone:
                     m_key = f"reminder_{milestone}d"
                     if not self.db.is_notified(conf.id, m_key, "global"):
-                        alerts_to_send.append(conf)
-                        self.db.record_notification(conf.id, m_key, "global", "success")
+                        pending_triggers.append((conf, m_key))
                         break
 
             # Trigger 3: CFP Deadlines (e.g. 14, 7, 3, 1 days before CFP close)
@@ -155,19 +223,27 @@ class DiscoveryEngine:
                     if cfp_days == cfp_milestone:
                         c_key = f"cfp_{cfp_milestone}d"
                         if not self.db.is_notified(conf.id, c_key, "global"):
-                            alerts_to_send.append(conf)
-                            self.db.record_notification(conf.id, c_key, "global", "success")
+                            pending_triggers.append((conf, c_key))
                             break
 
-        # Dispatch alerts
+        alerts_to_send: List[Conference] = [c for c, _ in pending_triggers]
+
+        # Dispatch alerts first, then record delivery status
         dispatch_results = {}
+        any_alert_channel_succeeded = False
         for notifier in self.notifiers:
-            # Digest always receives all current upcoming conferences
             if notifier.name == "digest":
                 res = notifier.notify(conferences)
             else:
                 res = notifier.notify(alerts_to_send) if alerts_to_send else True
+                if res and alerts_to_send:
+                    any_alert_channel_succeeded = True
             dispatch_results[notifier.name] = res
+
+        if pending_triggers:
+            status_val = "success" if (any_alert_channel_succeeded or not any(n.name != "digest" for n in self.notifiers)) else "failed"
+            for conf, trig_key in pending_triggers:
+                self.db.record_notification(conf.id, trig_key, "global", status_val)
 
         return {
             "total_conferences": len(conferences),
@@ -180,28 +256,28 @@ class DiscoveryEngine:
         Actively verifies that all upcoming conferences have live, reachable official URLs.
         Updates status to 'verified' or 'dead_link'.
         """
-        conferences = self.db.get_upcoming_events(days_lookahead=365, exclude_dead_links=False)
+        country = "Philippines" if self._is_ph_only_mode() else None
+        conferences = self.db.get_upcoming_events(days_lookahead=365, country=country, exclude_dead_links=False)
         results = {"total": len(conferences), "verified": 0, "dead": 0, "details": []}
 
         for c in conferences:
             if not c.url or not c.url.startswith("http"):
-                c.verification_status = "dead_link"
-                self.db.upsert_conference(c)
+                updated = replace(c, verification_status="dead_link")
+                self.db.upsert_conference(updated, allow_verification_override=True)
                 results["dead"] += 1
                 results["details"].append({"name": c.name, "url": c.url, "status": "missing_url", "code": None})
                 continue
 
             is_alive, final_url, status_code = EventVerifier.verify_url_health(c.url, timeout=timeout)
             if is_alive:
-                c.verification_status = "verified"
-                if final_url and final_url != c.url:
-                    c.url = final_url
-                self.db.upsert_conference(c)
+                new_url = final_url if (final_url and final_url != c.url and is_safe_public_http_url(final_url)) else c.url
+                updated = replace(c, verification_status="verified", url=new_url)
+                self.db.upsert_conference(updated, allow_verification_override=True)
                 results["verified"] += 1
-                results["details"].append({"name": c.name, "url": c.url, "status": "ok", "code": status_code})
+                results["details"].append({"name": updated.name, "url": updated.url, "status": "ok", "code": status_code})
             else:
-                c.verification_status = "dead_link"
-                self.db.upsert_conference(c)
+                updated = replace(c, verification_status="dead_link")
+                self.db.upsert_conference(updated, allow_verification_override=True)
                 results["dead"] += 1
                 results["details"].append({"name": c.name, "url": c.url, "status": "dead", "code": status_code})
 

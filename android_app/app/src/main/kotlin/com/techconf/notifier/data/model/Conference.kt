@@ -66,7 +66,7 @@ data class Conference(
     val isPhilippines: Boolean = false,
     val isFree: Boolean = false,
     val hasCfpOpen: Boolean = false,
-    var isBookmarked: Boolean = false
+    val isBookmarked: Boolean = false
 ) : Serializable {
 
     val isUrgent: Boolean
@@ -79,6 +79,7 @@ data class Conference(
         get() = when {
             status == "cancelled" -> "CANCELLED"
             status == "postponed" -> "POSTPONED"
+            statusLabel.contains("Ongoing", ignoreCase = true) -> "Ongoing"
             daysUntil < 0 -> "Completed"
             daysUntil == 0 -> "TODAY!"
             daysUntil == 1 -> "Tomorrow"
@@ -143,12 +144,27 @@ data class Conference(
     }
 
     companion object {
+        private fun JSONObject.optCleanString(key: String, default: String = ""): String {
+            if (!has(key) || isNull(key)) return default
+            val raw = optString(key, "").trim()
+            return if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) default else raw
+        }
+
+        private fun JSONObject.optCleanNullableString(key: String): String? {
+            if (!has(key) || isNull(key)) return null
+            val raw = optString(key, "").trim()
+            return if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) null else raw
+        }
+
         fun fromJson(json: JSONObject): Conference {
             val secCats = mutableListOf<String>()
             val secCatsArr = json.optJSONArray("secondary_categories")
             if (secCatsArr != null) {
                 for (i in 0 until secCatsArr.length()) {
-                    secCats.add(secCatsArr.optString(i))
+                    val v = secCatsArr.optString(i, "").trim()
+                    if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                        secCats.add(v)
+                    }
                 }
             }
 
@@ -156,7 +172,10 @@ data class Conference(
             val audArr = json.optJSONArray("target_audiences")
             if (audArr != null) {
                 for (i in 0 until audArr.length()) {
-                    audiences.add(audArr.optString(i))
+                    val v = audArr.optString(i, "").trim()
+                    if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                        audiences.add(v)
+                    }
                 }
             }
             if (audiences.isEmpty()) {
@@ -165,55 +184,55 @@ data class Conference(
             }
 
             val isStudentVal = json.optBoolean("is_student_friendly", true)
-            val eligVal = json.optString("eligibility", "Open to Students & Professionals (Student-Friendly)")
+            val eligVal = json.optCleanString("eligibility", "Open to Students & Professionals (Student-Friendly)")
             if (isStudentVal && !audiences.contains("Students")) {
                 audiences.add("Students")
             }
 
-            val formatVal = json.optString("format", "in_person")
+            val formatVal = json.optCleanString("format", "in_person")
             val isOnlineVal = json.optBoolean("is_online", formatVal in listOf("virtual", "hybrid"))
-            val geoTier = json.optString("geographic_tier", "international")
+            val geoTier = json.optCleanString("geographic_tier", "international")
             val isPhVal = json.optBoolean("is_philippines", geoTier == "local_ph")
 
             return Conference(
-                id = json.optString("id", ""),
-                name = json.optString("name", "Unnamed Conference"),
-                category = json.optString("category", "Information Technology"),
-                source = json.optString("source", "unknown"),
-                startDate = json.optString("start_date", ""),
-                endDate = if (json.isNull("end_date")) null else json.optString("end_date"),
-                url = json.optString("url", ""),
-                normalizedName = json.optString("normalized_name", ""),
-                seriesSlug = if (json.isNull("series_slug")) null else json.optString("series_slug"),
-                subcategory = if (json.isNull("subcategory")) null else json.optString("subcategory"),
+                id = json.optCleanString("id"),
+                name = json.optCleanString("name", "Unnamed Conference"),
+                category = json.optCleanString("category", "Information Technology"),
+                source = json.optCleanString("source", "unknown"),
+                startDate = json.optCleanString("start_date"),
+                endDate = json.optCleanNullableString("end_date"),
+                url = json.optCleanString("url"),
+                normalizedName = json.optCleanString("normalized_name"),
+                seriesSlug = json.optCleanNullableString("series_slug"),
+                subcategory = json.optCleanNullableString("subcategory"),
                 secondaryCategories = secCats,
-                description = json.optString("description", "Not available"),
-                organizer = json.optString("organizer", "Not announced"),
-                startTime = if (json.isNull("start_time")) "Not announced" else json.optString("start_time"),
-                timezone = json.optString("timezone", "Asia/Manila"),
-                location = json.optString("location", "Not announced"),
-                city = json.optString("city", "Not announced"),
-                country = json.optString("country", "Not announced"),
-                isoCountry = if (json.isNull("iso_country")) null else json.optString("iso_country"),
+                description = json.optCleanString("description", "Not available"),
+                organizer = json.optCleanString("organizer", "Not announced"),
+                startTime = json.optCleanNullableString("start_time") ?: "Not announced",
+                timezone = json.optCleanString("timezone", "Asia/Manila"),
+                location = json.optCleanString("location", "Not announced"),
+                city = json.optCleanString("city", "Not announced"),
+                country = json.optCleanString("country", "Not announced"),
+                isoCountry = json.optCleanNullableString("iso_country"),
                 geographicTier = geoTier,
                 format = formatVal,
-                eventType = json.optString("event_type", "conference"),
-                registrationUrl = if (json.isNull("registration_url")) null else json.optString("registration_url"),
-                registrationDeadline = if (json.isNull("registration_deadline")) null else json.optString("registration_deadline"),
-                cfpDeadline = if (json.isNull("cfp_deadline")) null else json.optString("cfp_deadline"),
-                cfpUrl = if (json.isNull("cfp_url")) null else json.optString("cfp_url"),
-                feeType = json.optString("fee_type", "unknown"),
-                feeAmount = json.optString("fee_amount", "Not announced"),
-                status = json.optString("status", "scheduled"),
-                verificationStatus = json.optString("verification_status", "unverified"),
+                eventType = json.optCleanString("event_type", "conference"),
+                registrationUrl = json.optCleanNullableString("registration_url"),
+                registrationDeadline = json.optCleanNullableString("registration_deadline"),
+                cfpDeadline = json.optCleanNullableString("cfp_deadline"),
+                cfpUrl = json.optCleanNullableString("cfp_url"),
+                feeType = json.optCleanString("fee_type", "unknown"),
+                feeAmount = json.optCleanString("fee_amount", "Not announced"),
+                status = json.optCleanString("status", "scheduled"),
+                verificationStatus = json.optCleanString("verification_status", "unverified"),
                 confidenceScore = json.optDouble("confidence_score", 0.5),
                 targetAudiences = audiences,
                 eligibility = eligVal,
                 isStudentFriendly = isStudentVal,
-                locationStr = json.optString("location_str", ""),
-                formattedDate = json.optString("formatted_date", ""),
+                locationStr = json.optCleanString("location_str"),
+                formattedDate = json.optCleanString("formatted_date"),
                 daysUntil = json.optInt("days_until", 0),
-                statusLabel = json.optString("status_label", ""),
+                statusLabel = json.optCleanString("status_label"),
                 isOnline = isOnlineVal,
                 isPhilippines = isPhVal,
                 isFree = json.optBoolean("is_free", false),
@@ -244,6 +263,6 @@ data class AlertSettings(
     val remind1d: Boolean = true,
     val remind0d: Boolean = true,
     val cfpAlerts: Boolean = true,
-    val localPhOnly: Boolean = false,
+    val localPhOnly: Boolean = true,
     val syncIntervalHours: Int = 12
 )

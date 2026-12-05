@@ -9,7 +9,7 @@ from tech_conf_notifier.models import Conference
 
 logger = logging.getLogger("tech_conf_notifier.fetchers.regional_ph")
 
-# Seed registry of premier Philippine and Southeast Asian IT/Tech conferences & conventions
+# Seed registry of premier Philippine IT/Tech conferences & conventions
 REGIONAL_PH_SEEDS = [
     {
         "name": "DEVCON Summit Philippines 2026",
@@ -143,32 +143,13 @@ REGIONAL_PH_SEEDS = [
         "target_audiences": ["Developers", "Students", "IT Executives"],
         "eligibility": "Open to Students & Professionals (Student-Friendly)",
         "is_student_friendly": True
-    },
-    {
-        "name": "FOSSASIA Summit Singapore 2027",
-        "category": "Software Engineering",
-        "start_date": "2027-04-08",
-        "end_date": "2027-04-10",
-        "city": "Singapore",
-        "country": "Singapore",
-        "location": "Lifelong Learning Institute, Singapore",
-        "format": "hybrid",
-        "event_type": "summit",
-        "organizer": "FOSSASIA",
-        "url": "https://summit.fossasia.org",
-        "description": "Asia's premier Open Source summit showcasing open hardware, AI, cloud computing, Linux, and developer tools.",
-        "fee_type": "paid",
-        "fee_amount": "$50 - $180 USD (Free virtual track & student discounts)",
-        "target_audiences": ["Developers", "Students", "Researchers"],
-        "eligibility": "Open to Students & Professionals (Student-Friendly)",
-        "is_student_friendly": True
     }
 ]
 
 
 class RegionalPHFetcher(BaseFetcher):
     """
-    Dedicated fetcher for premier Philippine and Southeast Asian IT conferences.
+    Dedicated fetcher for premier Philippine IT conferences.
     Guarantees first-class local event visibility.
     """
 
@@ -205,8 +186,8 @@ class RegionalPHFetcher(BaseFetcher):
                     fee_type=item.get("fee_type", "paid"),
                     fee_amount=item.get("fee_amount", "Not announced"),
                     status="scheduled",
-                    verification_status="verified",
-                    confidence_score=0.95,
+                    verification_status="provisional",
+                    confidence_score=0.80,
                     target_audiences=item.get("target_audiences", ["Developers", "Students"]),
                     eligibility=item.get("eligibility", "Open to Students & Professionals (Student-Friendly)"),
                     is_student_friendly=item.get("is_student_friendly", True),

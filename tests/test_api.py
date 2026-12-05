@@ -57,13 +57,15 @@ class TestApiEndpoints:
     def test_get_events_endpoint(self, api_test_client):
         client, c1, c2 = api_test_client
 
-        # 1. Base query
+        # 1. Base query in PH-only mode strictly excludes international (c2)
         res = client.get("/api/events")
         assert res.status_code == 200
         data = res.get_json()
         assert data["status"] == "success"
-        assert data["total"] == 2
-        assert len(data["events"]) == 2
+        assert data["total"] == 1
+        assert len(data["events"]) == 1
+        assert data["events"][0]["id"] == c1.id
+        assert data["events"][0]["is_philippines"] is True
 
         # 2. Filter by category
         res_cat = client.get("/api/events?category=Software+Engineering")
@@ -72,12 +74,11 @@ class TestApiEndpoints:
         assert data_cat["total"] == 1
         assert data_cat["events"][0]["id"] == c1.id
 
-        # 3. Filter by format
+        # 3. Filter by format (c2 is virtual Singapore -> excluded in PH-only mode)
         res_fmt = client.get("/api/events?format=virtual")
         assert res_fmt.status_code == 200
         data_fmt = res_fmt.get_json()
-        assert data_fmt["total"] == 1
-        assert data_fmt["events"][0]["id"] == c2.id
+        assert data_fmt["total"] == 0
 
         # 4. Filter by Philippines
         res_ph = client.get("/api/events?country=philippines")
@@ -86,17 +87,16 @@ class TestApiEndpoints:
         assert data_ph["total"] == 1
         assert data_ph["events"][0]["id"] == c1.id
 
-        # 5. Search text
+        # 5. Search for international city still returns 0 in PH-only mode
         res_search = client.get("/api/events?search=Singapore")
         assert res_search.status_code == 200
         data_search = res_search.get_json()
-        assert data_search["total"] == 1
-        assert data_search["events"][0]["id"] == c2.id
+        assert data_search["total"] == 0
 
     def test_get_event_detail_endpoint(self, api_test_client):
-        client, c1, _ = api_test_client
+        client, c1, c2 = api_test_client
 
-        # Existing event
+        # Existing event (PH)
         res = client.get(f"/api/events/{c1.id}")
         assert res.status_code == 200
         data = res.get_json()
@@ -104,10 +104,22 @@ class TestApiEndpoints:
         assert data["event"]["id"] == c1.id
         assert data["event"]["name"] == c1.name
 
+        # International event (c2) hidden in PH-only mode
+        res_hidden = client.get(f"/api/events/{c2.id}")
+        assert res_hidden.status_code == 404
+
+        # Invalid days param returns 400
+        res_bad_days = client.get("/api/events?days=invalid")
+        assert res_bad_days.status_code == 400
+
         # Non-existent event
         res_404 = client.get("/api/events/non_existent_id")
         assert res_404.status_code == 404
         assert res_404.get_json()["status"] == "error"
+
+        # Bookmarking nonexistent event returns 404
+        res_bm_404 = client.post("/api/bookmarks/non_existent_id")
+        assert res_bm_404.status_code == 404
 
     def test_get_categories_endpoint(self, api_test_client):
         client, c1, c2 = api_test_client
@@ -123,11 +135,11 @@ class TestApiEndpoints:
         for mc in MANDATORY_CATEGORIES:
             assert mc in cat_names
 
-        # Count check
+        # Count check (only PH events counted in PH-only mode)
         se_cat = next(c for c in cats if c["name"] == "Software Engineering")
         assert se_cat["count"] == 1
         ai_cat = next(c for c in cats if c["name"] == "Artificial Intelligence and Machine Learning")
-        assert ai_cat["count"] == 1
+        assert ai_cat["count"] == 0
 
     def test_bookmarks_workflow(self, api_test_client):
         client, c1, _ = api_test_client

@@ -4,9 +4,9 @@
   <img src="logo.jpg" alt="TechConf Notifier Logo" width="160" style="border-radius: 28px;" />
 </p>
 
-An enterprise-grade, autonomous discovery, classification, and notification platform for Information Technology, Computer Science, and Software Engineering conventions, summits, and academic conferences.
+An autonomous discovery, classification, and notification platform for **upcoming Philippines Information Technology, Computer Science, and Software Engineering conferences, summits, and conventions**.
 
-Anchored to the **Asia/Manila (UTC+8)** timezone, the system continuously aggregates events worldwide—with top priority given to Philippine local gatherings—eliminates noise through intelligent disambiguation, and delivers timely alerts to mobile devices, Windows desktop toasts, Discord, Telegram, Email, and formatted visual digests.
+Anchored to the **Asia/Manila (UTC+8)** timezone, the system continuously discovers live Philippine tech events (from `dev.events`, GDG Philippines chapters, and local community registries), strictly excludes international events, eliminates non-tech noise through intelligent disambiguation, and delivers timely alerts to mobile devices, Windows desktop toasts, Discord, Telegram, Email, and formatted visual digests.
 
 ---
 
@@ -14,11 +14,11 @@ Anchored to the **Asia/Manila (UTC+8)** timezone, the system continuously aggreg
 
 You can run the IT & Tech Conference Notifier directly on your Android phone **independently with only Wi-Fi needed** — no PC or Python server required!
 
-[![Download Android APK](https://img.shields.io/badge/Download-Android%20APK%20(v1.1.0)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Lance0519/tech-conference-notifier/releases/download/v1.1.0/TechConfNotifier.apk)
+[![Download Android APK](https://img.shields.io/badge/Download-Android%20APK%20(v1.2.0)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Lance0519/tech-conference-notifier/releases/download/v1.2.0/TechConfNotifier.apk)
 [![GitHub Release](https://img.shields.io/badge/GitHub-Latest%20Release-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Lance0519/tech-conference-notifier/releases/latest)
 
 ### 📥 Direct Download Links:
-- 🚀 **[Download TechConfNotifier.apk (Release v1.1.0 Direct Download)](https://github.com/Lance0519/tech-conference-notifier/releases/download/v1.1.0/TechConfNotifier.apk)** *(13.2 MB)*
+- 🚀 **[Download TechConfNotifier.apk (Release v1.2.0 Direct Download)](https://github.com/Lance0519/tech-conference-notifier/releases/download/v1.2.0/TechConfNotifier.apk)**
 - 📦 **[View Latest Release on GitHub](https://github.com/Lance0519/tech-conference-notifier/releases/latest)**
 - 🌐 **Web PWA Direct Download**: Launch `.\run_mobile_app.bat` and click **"📲 Get APK"** in the top navigation bar or navigate to `http://localhost:5000/download/apk`.
 - ⚡ **One-Click USB/ADB Install** (if phone is connected to PC):
@@ -29,15 +29,15 @@ You can run the IT & Tech Conference Notifier directly on your Android phone **i
 > [!TIP]
 > **If you are using the GitHub Mobile App:**
 > 1. Scroll to the **Releases** section on the repository main page.
-> 2. Tap **v1.1.0 (Latest)**.
+> 2. Tap **v1.2.0 (Latest)**.
 > 3. Under **Assets**, tap **`TechConfNotifier.apk`** to download it directly into your phone's notification bar and Downloads folder!
 
 ### 📋 How to Install on Your Android Phone:
-1. Tap the **[Download TechConfNotifier.apk](https://github.com/Lance0519/tech-conference-notifier/releases/download/v1.1.0/TechConfNotifier.apk)** link from your phone or GitHub Mobile.
+1. Tap the **[Download TechConfNotifier.apk](https://github.com/Lance0519/tech-conference-notifier/releases/download/v1.2.0/TechConfNotifier.apk)** link from your phone or GitHub Mobile.
 2. Open your phone's **Downloads** folder or notification drawer and tap **`TechConfNotifier.apk`**.
 3. If Android shows a prompt saying *"For your security, your phone is not allowed to install unknown apps from this source"*, tap **Settings** and toggle **"Allow from this source"** to **ON**.
 4. Tap **Install** and then **Open**.
-5. **Done!** The app launches immediately with 59 pre-bundled verified Philippine and global tech conferences. It runs standalone background auto-syncs every 12 hours over Wi-Fi and dispatches native Android push notifications for upcoming events!
+5. **Done!** The app launches immediately with pre-bundled verified upcoming Philippine tech conferences and strictly filters out international events. It runs standalone background auto-syncs every 12 hours over Wi-Fi and dispatches native Android push notifications for upcoming local events!
 
 ---
 

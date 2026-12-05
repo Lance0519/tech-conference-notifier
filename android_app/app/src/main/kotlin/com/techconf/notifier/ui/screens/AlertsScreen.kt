@@ -174,12 +174,16 @@ fun AlertsScreen() {
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-                // Philippines Only
+                // Philippines Only (Locked)
                 AlertToggleRow(
                     title = "🇵🇭 Philippines Events Only",
-                    subtitle = "Only push reminders for events held locally in the Philippines",
-                    checked = alertSettings.localPhOnly,
-                    onCheckedChange = { updateSettings(alertSettings.copy(localPhOnly = it)) }
+                    subtitle = "Always enabled: only alerts for upcoming tech events in the Philippines",
+                    checked = true,
+                    onCheckedChange = {
+                        if (!alertSettings.localPhOnly) {
+                            updateSettings(alertSettings.copy(localPhOnly = true))
+                        }
+                    }
                 )
             }
         }
@@ -264,13 +268,12 @@ fun AlertsScreen() {
                 onClick = {
                     scope.launch {
                         isSyncing = true
-                        EventSyncWorker.triggerOneTimeSync(context)
                         val res = apiService.triggerSync()
                         if (res.isSuccess) {
-                            Toast.makeText(context, "Sync completed successfully!", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, res.getOrDefault("Sync completed successfully!"), Toast.LENGTH_SHORT).show()
                             loadHistory()
                         } else {
-                            Toast.makeText(context, "Sync triggered locally.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Sync failed; using cached PH events.", Toast.LENGTH_SHORT).show()
                         }
                         isSyncing = false
                     }
@@ -370,12 +373,20 @@ fun AlertsScreen() {
             confirmButton = {
                 Button(
                     onClick = {
-                        val clean = tempUrl.trim().removeSuffix("/")
-                        currentServerUrl = clean
-                        store.setBaseUrl(clean)
-                        apiService.baseUrl = clean
+                        val rawClean = tempUrl.trim().removeSuffix("/")
+                        val parsed = runCatching { java.net.URI(rawClean) }.getOrNull()
+                        val validMode = rawClean.isEmpty() ||
+                            rawClean.equals("standalone", ignoreCase = true) ||
+                            (parsed?.scheme?.lowercase() in listOf("https", "http") && !parsed?.host.isNullOrBlank())
+                        if (!validMode) {
+                            Toast.makeText(context, "Enter 'standalone' or a valid http(s) URL.", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        store.setBaseUrl(rawClean)
+                        currentServerUrl = store.getBaseUrl()
+                        apiService.baseUrl = currentServerUrl
                         showServerConfigDialog = false
-                        Toast.makeText(context, "API URL updated to $clean", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Mode updated to $currentServerUrl", Toast.LENGTH_SHORT).show()
                     }
                 ) {
                     Text("Save")

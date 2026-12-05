@@ -11,6 +11,7 @@ from tech_conf_notifier.fetchers.confs_tech import ConfsTechFetcher
 from tech_conf_notifier.fetchers.ccf_ddl import CCFDeadlinesFetcher
 from tech_conf_notifier.fetchers.regional_ph import RegionalPHFetcher
 from tech_conf_notifier.fetchers.custom import CustomJsonFetcher
+from tech_conf_notifier.fetchers.ph_live import PhilippinesLiveFetcher
 
 
 class TestFetchers:
@@ -29,12 +30,14 @@ class TestFetchers:
         assert any("ROOTCON" in n for n in names)
         assert any("SOFTCON" in n for n in names)
 
-        # Check Philippine geographic tier enforcement
+        # Check Philippine geographic tier enforcement and zero international leaks
+        assert all(c.is_philippines for c in confs)
+        assert not any("FOSSASIA" in n or "Singapore" in n for n in names)
         devcon = next(c for c in confs if "DEVCON" in c.name)
         assert devcon.geographic_tier == "local_ph"
         assert devcon.country == "Philippines"
-        assert devcon.verification_status == "verified"
-        assert devcon.confidence_score >= 0.90
+        assert devcon.verification_status == "provisional"
+        assert devcon.confidence_score >= 0.80
 
     def test_regional_ph_date_filtering(self):
         fetcher = RegionalPHFetcher()
@@ -138,6 +141,79 @@ class TestFetchers:
             assert confs[0].name == "PyCascades 2026"
             assert confs[0].verification_status == "verified"
             assert confs[0].cfp_url == "https://pycascades.com/cfp"
+
+        # Test ph_only=True rejects USA and keeps Philippines
+        ph_fetcher = ConfsTechFetcher(cache_dir=cache_dir, ph_only=True)
+        mixed_data = sample_confs_data + [
+            {
+                "name": "Manila JS Conf 2026",
+                "url": "https://manilajs.ph",
+                "startDate": "2026-04-15",
+                "endDate": "2026-04-16",
+                "city": "Manila",
+                "country": "Philippines",
+                "online": False,
+            }
+        ]
+        with patch.object(ph_fetcher, "_get_cached_or_download", return_value=mixed_data):
+            ph_confs = ph_fetcher.fetch(start_date=date(2026, 4, 1), end_date=date(2026, 4, 30))
+            assert len(ph_confs) == 1
+            assert ph_confs[0].name == "Manila JS Conf 2026"
+            assert ph_confs[0].is_philippines is True
+
+    def test_philippines_live_fetcher_filters_non_ph(self, tmp_path: Path):
+        fetcher = PhilippinesLiveFetcher(cache_dir=tmp_path / "ph_live_cache")
+        assert fetcher.name == "ph_live"
+
+        dev_events_html = """
+        <html><body>
+        <script type="application/ld+json">
+        {"@type": "EducationEvent", "name": "Sponsored Global Online Course", "startDate": "2026-12-20T00:00:00Z", "endDate": "2026-12-21T00:00:00Z", "url": "https://dev.events/global"}
+        </script>
+        <script type="application/ld+json">
+        {"@type": "EducationEvent", "name": "Cyber Security Summit Philippines 2027", "description": "InfoSec in Manila", "eventAttendanceMode": "https://schema.org/OfflineEventAttendanceMode", "startDate": "2027-02-17T00:00:00Z", "endDate": "2027-02-17T00:00:00Z", "url": "https://dev.events/ph-cyber", "location": {"@type": "Place", "name": "Manila, Philippines", "address": {"@type": "PostalAddress", "addressLocality": "Manila", "addressRegion": "Philippines"}}}
+        </script>
+        </body></html>
+        """
+
+        gdg_json = json.dumps({
+            "results": [
+                {
+                    "title": "DevFest Berlin 2026",
+                    "chapter_country_code": "DE",
+                    "chapter_city": "Berlin",
+                    "chapter_location": "Berlin, Germany",
+                    "start_date_iso": "2026-12-18T09:00:00+01:00",
+                    "end_date_iso": "2026-12-18T17:00:00+01:00",
+                    "url": "https://gdg.community.dev/berlin"
+                },
+                {
+                    "title": "INNOVATEHACK+ 2.0",
+                    "chapter_country_code": "PH",
+                    "chapter_city": "Cambridge",
+                    "chapter_location": "Cagayan de Oro, Northern Mindanao (PH)",
+                    "chapter_title": "GDG on Campus XU - Cagayan de Oro City, Philippines",
+                    "event_type_title": "Free registration",
+                    "start_date_iso": "2026-12-15T13:00:00+08:00",
+                    "end_date_iso": "2027-01-23T18:30:00+08:00",
+                    "url": "https://gdg.community.dev/xu-ph",
+                    "description_short": "Student hackathon on AI and software engineering."
+                }
+            ]
+        })
+
+        def fake_download(url: str, cache_filename: str, accept: str, expect_json: bool = False):
+            return dev_events_html if "dev.events" in url else gdg_json
+
+        with patch.object(fetcher, "_get_cached_or_download", side_effect=fake_download):
+            confs = fetcher.fetch(start_date=date(2026, 12, 1), end_date=date(2027, 6, 1))
+            names = [c.name for c in confs]
+            assert len(confs) == 2
+            assert "Cyber Security Summit Philippines 2027" in names
+            assert "INNOVATEHACK+ 2.0" in names
+            assert "Sponsored Global Online Course" not in names
+            assert "DevFest Berlin 2026" not in names
+            assert all(c.is_philippines and c.iso_country == "PH" for c in confs)
 
     def test_ccf_deadlines_date_parser(self):
         fetcher = CCFDeadlinesFetcher()

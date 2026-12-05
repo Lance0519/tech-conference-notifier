@@ -171,3 +171,36 @@ class TestDatabase:
         # Different trigger or channel remains False
         assert isolated_db.is_notified(conf.id, "reminder_7d", "desktop") is False
         assert isolated_db.is_notified(conf.id, "initial", "discord") is False
+
+    def test_purge_non_philippines_and_ongoing_events(self, isolated_db: Database, mock_manila_today: date):
+        ph_ongoing = Conference(
+            name="PH Ongoing Conf",
+            category="Cybersecurity",
+            start_date=mock_manila_today - timedelta(days=1),
+            end_date=mock_manila_today + timedelta(days=2),
+            city="Manila",
+            country="Philippines",
+            url="https://ph-ongoing.ph"
+        )
+        intl_conf = Conference(
+            name="Intl Conf",
+            category="Cybersecurity",
+            start_date=mock_manila_today + timedelta(days=5),
+            city="Berlin",
+            country="Germany",
+            url="https://berlin.de"
+        )
+        isolated_db.upsert_conference(ph_ongoing)
+        isolated_db.upsert_conference(intl_conf)
+
+        # Ongoing event must be returned
+        upcoming = isolated_db.get_upcoming_events(days_lookahead=30, country="Philippines")
+        assert len(upcoming) == 1
+        assert upcoming[0].name == "PH Ongoing Conf"
+
+        # Purge non-PH
+        deleted = isolated_db.purge_non_philippines_events()
+        assert deleted == 1
+        remaining = isolated_db.get_upcoming_events(days_lookahead=30)
+        assert len(remaining) == 1
+        assert remaining[0].is_philippines is True

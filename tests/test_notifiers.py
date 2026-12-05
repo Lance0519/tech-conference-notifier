@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 from unittest.mock import patch, MagicMock
@@ -146,7 +147,7 @@ class TestNotifiers:
 
         # Check Markdown content
         md_content = md_file.read_text(encoding="utf-8")
-        assert "# 🔔 Upcoming IT, Computer Science & Technology Conferences" in md_content
+        assert "# 🇵🇭 Upcoming Philippines IT, Computer Science & Technology Conferences" in md_content
         assert "| Event Name | Category | Date | Location | Format | Status | Official Link |" in md_content
         for c in sample_conferences:
             assert c.name in md_content
@@ -155,11 +156,31 @@ class TestNotifiers:
         # Check HTML content
         html_content = html_file.read_text(encoding="utf-8")
         assert "<!DOCTYPE html>" in html_content
-        assert "Upcoming IT, Computer Science & Tech Conferences" in html_content
+        assert "Upcoming Philippines IT, Computer Science & Tech Conferences" in html_content
         assert "id=\"searchInput\"" in html_content
         assert "class=\"card\"" in html_content
         for c in sample_conferences:
-            assert c.name in html_content
+            assert html.escape(c.name, quote=True) in html_content
 
         # Test notification
         assert notifier.test_notification() is True
+
+    def test_digest_notifier_escapes_xss_and_unsafe_urls(self, tmp_path: Path):
+        html_file = tmp_path / "xss_digest.html"
+        md_file = tmp_path / "xss_digest.md"
+        evil = Conference(
+            name='<script>alert("xss")</script> Manila Summit',
+            category="Cybersecurity",
+            city="Manila",
+            country="Philippines",
+            description='<img src=x onerror="alert(1)">',
+            url="javascript:alert(1)",
+        )
+        notifier = DigestNotifier(output_html=str(html_file), output_markdown=str(md_file))
+        assert notifier.notify([evil]) is True
+        html_out = html_file.read_text(encoding="utf-8")
+        md_out = md_file.read_text(encoding="utf-8")
+        assert '<script>alert("xss")</script>' not in html_out
+        assert "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;" in html_out
+        assert "javascript:alert(1)" not in html_out
+        assert "javascript:alert(1)" not in md_out
